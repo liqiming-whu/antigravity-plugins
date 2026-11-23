@@ -116,4 +116,5 @@ Copy-Item -Recurse -Force person\persona-hub    "$env:USERPROFILE\.gemini\config
 
 ## 📜 致谢与图片来源
 
-- 二次元成年版角色立绘源自开源项目 [shuaizenge/ai-girls](https://github.com/shuaizenge/ai-girls)（原作者：[@zipzippipe](https://www.pixiv.net/artworks/148186519)）。
+- 二次元成年版角色立绘源自社区整理项目 [shuaizenge/ai-girls](https://github.com/shuaizenge/ai-girls)（原作者：[ZipZipPipe](https://www.pixiv.net/users/18604994)，Pixiv 原作：[《AI娘化》](https://www.pixiv.net/artworks/148186519) `p04` / `p02`）。原作者声明作品开放分享与再创作，但**需标注作者且不可商用**（未适用统一标准开源协议，不视为 MIT / CC0）；拟人形象属社区同人二创，与对应模型厂商无关。
+- 写实形象参考图为个人使用素材，仅随插件本地分发，不单独授权转用。
