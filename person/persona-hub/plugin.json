@@ -1,8 +1,13 @@
 {
   "name": "persona-hub",
   "displayName": "人设控制台 (Persona Hub)",
-  "description": "侧边栏实时展示当前激活的人设形象（支持写实/二次元切换与无激活人设容错）以及当前会话模型与上下文负载统计。",
+  "description": "侧边栏实时展示当前激活的人设形象（支持写实/二次元切换与无激活人设容错）、会话上下文负载统计，并内置 persona-assistant 人设管理 Skill。",
   "logo": "assets/logo.svg",
-  "version": "1.0.1",
-  "repository": "https://github.com/liqiming-whu/antigravity-plugins"
+  "version": "1.1.0",
+  "repository": "https://github.com/liqiming-whu/antigravity-plugins",
+  "suggestedPrompts": [
+    "帮我盘点当前已安装的人设插件并打开人设控制台",
+    "从 GitHub 仓库导入一个人设插件并转换为 JPG 参考图",
+    "帮我创建一个新的 Antigravity 人设插件模板"
+  ]
 }

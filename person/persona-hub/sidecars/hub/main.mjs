@@ -127,13 +127,19 @@ function getPersonasSnapshot() {
       'realistic.webp',
     ]);
     if (!realisticFile) {
-      realisticFile = nonLogoImages[0] || logoFile;
+      realisticFile =
+        nonLogoImages.find((f) => /原图|主图|主参考|单人|自拍/i.test(f)) ||
+        nonLogoImages[0] ||
+        logoFile;
     }
 
     let secondaryFile = pickExistingFile(assetsDir, [
       'anime.jpg',
       'anime.png',
       'anime.webp',
+      'secondary.jpg',
+      'secondary.png',
+      'secondary.webp',
     ]);
     if (!secondaryFile) {
       secondaryFile = nonLogoImages.find((f) => f !== realisticFile) || null;
@@ -142,6 +148,8 @@ function getPersonasSnapshot() {
     let secondaryLabel = '二次元形象';
     if (secondaryFile && /^anime\./i.test(secondaryFile)) {
       secondaryLabel = '二次元成年版 (ai-girls)';
+    } else if (secondaryFile && /^secondary\./i.test(secondaryFile)) {
+      secondaryLabel = '第二参考 (辅助)';
     } else if (secondaryFile) {
       secondaryLabel = secondaryFile.replace(/\.[^.]+$/, '');
     }

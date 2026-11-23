@@ -7,6 +7,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Google%20Antigravity-6366F1?style=flat-square)](#)
 [![Personas](https://img.shields.io/badge/Personas-Hajimi%20%7C%20XiaoKe-EC4899?style=flat-square)](#)
 [![Sidecar UI](https://img.shields.io/badge/Sidecar-Persona%20Hub-10B981?style=flat-square)](#)
+[![Skill](https://img.shields.io/badge/Bundled%20Skill-persona--assistant-F59E0B?style=flat-square)](#-人设管理-skill)
 
 </div>
 
@@ -16,9 +17,9 @@
 
 | 目录 | 插件名称 | 类型 | 默认状态 | 核心特性 |
 | :--- | :--- | :---: | :---: | :--- |
-| [`person/persona-hub/`](./person/persona-hub) | **人设控制台** (`persona-hub`) | Sidecar 面板 | 开启 | 右侧边栏实时展示当前激活人设（支持**写实/二次元双形象切换**与**无激活人设容错**）、角色图鉴预览，以及当前会话模型档位与上下文负载监控。 |
-| [`person/hajimi-persona/`](./person/hajimi-persona) | **哈基米 · 猫娘拍档** (`hajimi-persona`) | 人设规则 | 开启 | 聪明、敏锐、富有创造力的 Gemini 星空银发猫耳工作拍档，内置写实星空猫耳形象与 `ai-girls` 二次元成年版双参考图。 |
-| [`person/xiaoke-persona/`](./person/xiaoke-persona) | **小克 · 大小姐拍档** (`xiaoke-persona`) | 人设规则 | 关闭 (`disabled: true`) | 端庄优雅、有代码审美洁癖、微傲娇又护短的 Claude 名门大小姐拍档，内置午后书房写实形象与 `ai-girls` 二次元成年版双参考图。 |
+| [`person/persona-hub/`](./person/persona-hub) | **人设控制台** (`persona-hub`) | Sidecar 面板 + Skill | 开启 | 右侧边栏实时展示当前激活人设（支持**写实/二次元双形象切换**与**无激活人设容错**）、角色图鉴预览、会话模型与上下文负载监控，并内置 `persona-assistant` 人设管理 Skill。 |
+| [`person/hajimi-persona/`](./person/hajimi-persona) | **哈基米 · 猫娘拍档** (`hajimi-persona`) | 人设规则 | 开启 | 聪明、敏锐、富有创造力的 Gemini 星空银发猫耳工作拍档，内置写实星空猫耳形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
+| [`person/xiaoke-persona/`](./person/xiaoke-persona) | **小克 · 大小姐拍档** (`xiaoke-persona`) | 人设规则 | 关闭 (`disabled: true`) | 端庄优雅、有代码审美洁癖、微傲娇又护短的 Claude 名门大小姐拍档，内置午后书房写实形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
 
 ---
 
@@ -62,7 +63,7 @@
       <img src="./person/hajimi-persona/assets/anime.jpg" alt="哈基米二次元形象" width="200" />
     </td>
     <td align="center">
-      <img src="./person/xiaoke-persona/assets/realistic.png" alt="小克写实形象" width="200" />
+      <img src="./person/xiaoke-persona/assets/realistic.jpg" alt="小克写实形象" width="200" />
     </td>
     <td align="center">
       <img src="./person/xiaoke-persona/assets/anime.jpg" alt="小克二次元形象" width="200" />
@@ -99,16 +100,27 @@ Copy-Item -Recurse -Force person\persona-hub    "$env:USERPROFILE\.gemini\config
 
 ---
 
+## 🎓 人设管理 Skill
+
+`persona-hub` 内置 [`persona-assistant`](./person/persona-hub/skills/persona-assistant/SKILL.md) 管理 Skill，安装并启用 `persona-hub` 后可直接在对话中管理 Antigravity 人设体系：
+
+- **创建**：按标准结构生成 `plugin.json`、`rules/AGENTS.md` 与 `assets/` 参考图。
+- **导入**：支持从本地目录或 GitHub 仓库（含多平台分离仓库、单平台仓库与聚合仓库）导入人设插件。
+- **移植与格式统一**：把 DSH 扁平人设包移植为 Antigravity 目录结构，并将 PNG/WebP 等位图参考图统一转换为 `.jpg`（矢量图标保留 `.svg`）。
+- **校验与移除**：通过 Antigravity 语言服务校验插件加载状态、规则路径与图片实体，并给出安全启停和卸载入口。
+
+---
+
 ## 🔌 扩展新角色（零代码热适配）
 
 `persona-hub` 支持**全自动动态发现**，当你新增其他人设插件时无需修改控制台代码：
 
 1. 在 `~/.gemini/config/plugins/` 下新建以 `-persona` 结尾的目录（例如 `deepseek-persona`）。
 2. 包含标准的 `plugin.json` 与 `rules/AGENTS.md`。
-3. 在 `assets/` 下放入：
-   - `logo.jpg` / `logo.png`：方形头像
-   - `realistic.jpg` / `realistic.png`：默认写实立绘
-   - `anime.jpg` / `anime.png`：二次元切换立绘（可选）
+3. 在 `assets/` 下放入统一格式的参考图（位图统一 `.jpg`，矢量图标保留 `.svg`）：
+   - `logo.jpg` 或 `logo.svg`：方形头像
+   - `realistic.jpg`：默认写实主参考图
+   - `anime.jpg` 或 `secondary.jpg`：二次元或辅助参考图（可选）
 
 面板每 5 秒自动扫描一次插件目录，新角色会自动加入「已安装人设图鉴」并支持预览与状态同步。
 
@@ -116,5 +128,5 @@ Copy-Item -Recurse -Force person\persona-hub    "$env:USERPROFILE\.gemini\config
 
 ## 📜 致谢与图片来源
 
-- 二次元成年版角色立绘源自社区整理项目 [shuaizenge/ai-girls](https://github.com/shuaizenge/ai-girls)（原作者：[ZipZipPipe](https://www.pixiv.net/users/18604994)，Pixiv 原作：[《AI娘化》](https://www.pixiv.net/artworks/148186519) `p04` / `p02`）。原作者声明作品开放分享与再创作，但**需标注作者且不可商用**（未适用统一标准开源协议，不视为 MIT / CC0）；拟人形象属社区同人二创，与对应模型厂商无关。
+- 二次元成年版角色立绘源自社区整理项目 [shuaizenge/ai-girls](https://github.com/shuaizenge/ai-girls)（原作者：[ZipZipPipe](https://www.pixiv.net/users/18604994)，Pixiv 原作：[《AI娘化》](https://www.pixiv.net/artworks/148186519) `p04` / `p02`；随插件分发的图片经缩放与 JPG 压缩）。原作者声明作品开放分享与再创作，但**需标注作者且不可商用**（未适用统一标准开源协议，不视为 MIT / CC0）；拟人形象属社区同人二创，与对应模型厂商无关。
 - 写实形象参考图为个人使用素材，仅随插件本地分发，不单独授权转用。
