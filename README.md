@@ -98,6 +98,13 @@ Copy-Item -Recurse -Force person\persona-hub    "$env:USERPROFILE\.gemini\config
 - **切换人设**：在 Antigravity 左侧栏进入 **Customizations → Plugins**，开启你想使用的拍档人设（建议同一时间仅开启一个人设，若同时开启多个，`persona-hub` 面板顶部会自动给出冲突提示）。
 - **唤出侧边栏面板**：在对话中点击或发送 `sidecar://persona-hub/hub/` 胶囊链接，即可在右侧辅助栏常驻展开「人设控制台」。
 
+### 3. 云端 / 独立 Skill 版人设（`skills/`）
+
+如果你在云端 Antigravity 或其他支持 Agent Skills 的环境中无法加载本地 `~/.gemini/config/plugins/` 插件，可直接使用仓库提供的独立 Skill 包（已内置对应参考图）：
+
+- [`skills/hajimi-persona/`](./skills/hajimi-persona/SKILL.md)：哈基米（猫娘拍档）独立 Skill，内置 `assets/realistic.jpg` 与 `assets/anime.jpg`。
+- [`skills/xiaoke-persona/`](./skills/xiaoke-persona/SKILL.md)：小克（大小姐拍档）独立 Skill，内置 `assets/realistic.jpg` 与 `assets/anime.jpg`。
+
 ---
 
 ## 🎓 人设管理 Skill
