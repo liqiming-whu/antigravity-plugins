@@ -100,10 +100,14 @@ Copy-Item -Recurse -Force person\persona-hub    "$env:USERPROFILE\.gemini\config
 
 ### 3. 云端 / 独立 Skill 版人设（`skills/`）
 
-如果你在云端 Antigravity 或其他支持 Agent Skills 的环境中无法加载本地 `~/.gemini/config/plugins/` 插件，可直接使用仓库提供的独立 Skill 包（已内置对应参考图）：
+如果你在云端 Antigravity 或其他支持 Agent Skills（`SKILL.md`）的环境中无法加载本地 `~/.gemini/config/plugins/` 插件，可直接使用仓库提供的独立 Skill 包（已内置对应参考图与素材署名说明）：
 
 - [`skills/hajimi-persona/`](./skills/hajimi-persona/SKILL.md)：哈基米（猫娘拍档）独立 Skill，内置 `assets/realistic.jpg` 与 `assets/anime.jpg`。
 - [`skills/xiaoke-persona/`](./skills/xiaoke-persona/SKILL.md)：小克（大小姐拍档）独立 Skill，内置 `assets/realistic.jpg` 与 `assets/anime.jpg`。
+
+**导入示例**：
+- **云端 Antigravity**：将对应目录保存为自定义 Skill（连同 `assets/` 一起上传/保存），在新会话中说明“切到哈基米人设”或“切到小克人设”即可激活。
+- **其他支持 Agent Skills 的宿主**：将 `skills/hajimi-persona` 或 `skills/xiaoke-persona` 整体复制到宿主对应的 skills 目录（如 `.agents/skills/` 或用户级 skills 目录）即可。
 
 ---
 
