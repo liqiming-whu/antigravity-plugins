@@ -42,7 +42,142 @@ function pickExistingFile(assetsDir, candidates) {
   return null;
 }
 
-function computePersonaStatusBadge(dirName) {
+const VALID_BADGE_TONES = new Set(['indigo', 'amber', 'rose', 'sky', 'emerald']);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeBadgeTone(value, fallback) {
+  return typeof value === 'string' && VALID_BADGE_TONES.has(value) ? value : fallback;
+}
+
+function readBadgeText(entry) {
+  return typeof entry.text === 'string' ? entry.text.trim() : '';
+}
+
+function daysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function matchScheduleRule(rule, date) {
+  const startDay = typeof rule.startDay === 'number' ? rule.startDay : NaN;
+  const endDay = typeof rule.endDay === 'number' ? rule.endDay : NaN;
+  if (
+    !Number.isInteger(startDay) ||
+    !Number.isInteger(endDay) ||
+    startDay < 1 ||
+    startDay > 31 ||
+    endDay < 1 ||
+    endDay > 31
+  ) {
+    return null;
+  }
+
+  const hasMonth = rule.month !== undefined && rule.month !== null;
+  const ruleMonth = hasMonth ? (typeof rule.month === 'number' ? rule.month : NaN) : null;
+  if (ruleMonth !== null && (!Number.isInteger(ruleMonth) || ruleMonth < 1 || ruleMonth > 12)) {
+    return null;
+  }
+
+  const { year, month, day } = date;
+  if (startDay <= endDay) {
+    if (ruleMonth !== null && month !== ruleMonth) return null;
+    if (day < startDay || day > endDay) return null;
+    return {
+      dayIndex: day - startDay + 1,
+      totalDays: endDay - startDay + 1,
+      startDay,
+      endDay,
+    };
+  }
+
+  if (day >= startDay) {
+    if (ruleMonth !== null && month !== ruleMonth) return null;
+    const currentLen = daysInMonth(year, month);
+    return {
+      dayIndex: day - startDay + 1,
+      totalDays: Math.max(0, currentLen - startDay + 1) + endDay,
+      startDay,
+      endDay,
+    };
+  }
+  if (day <= endDay) {
+    const prevYear = month === 1 ? year - 1 : year;
+    const prevMonth = month === 1 ? 12 : month - 1;
+    if (ruleMonth !== null && prevMonth !== ruleMonth) return null;
+    const prevLen = daysInMonth(prevYear, prevMonth);
+    const prevPart = Math.max(0, prevLen - startDay + 1);
+    return {
+      dayIndex: prevPart + day,
+      totalDays: prevPart + endDay,
+      startDay,
+      endDay,
+    };
+  }
+  return null;
+}
+
+function formatBadgeTemplate(template, values) {
+  return template.replace(/\{(day|totalDays|startDay|endDay|dayOfMonth|month)\}/g, (whole, key) => {
+    const value = values[key];
+    return value === undefined ? whole : String(value);
+  });
+}
+
+function resolveManifestStatusBadge(manifest, now = new Date()) {
+  const config = manifest?.statusBadge;
+  if (!isPlainObject(config)) return null;
+
+  const defaultEntry = isPlainObject(config.default) ? config.default : null;
+  const defaultTone = normalizeBadgeTone(defaultEntry?.tone, 'emerald');
+  const calDate = {
+    year: now.getFullYear(),
+    month: now.getMonth() + 1,
+    day: now.getDate(),
+  };
+
+  if (Array.isArray(config.schedules)) {
+    for (const candidate of config.schedules) {
+      if (!isPlainObject(candidate)) continue;
+      const matched = matchScheduleRule(candidate, calDate);
+      if (!matched) continue;
+      const rawText = readBadgeText(candidate);
+      if (!rawText) continue;
+      return {
+        tone: normalizeBadgeTone(candidate.tone, defaultTone),
+        text: formatBadgeTemplate(rawText, {
+          day: matched.dayIndex,
+          totalDays: matched.totalDays,
+          startDay: matched.startDay,
+          endDay: matched.endDay,
+          dayOfMonth: calDate.day,
+          month: calDate.month,
+        }),
+      };
+    }
+  }
+
+  if (defaultEntry) {
+    const defaultText = readBadgeText(defaultEntry);
+    if (defaultText) {
+      return {
+        tone: defaultTone,
+        text: formatBadgeTemplate(defaultText, {
+          dayOfMonth: calDate.day,
+          month: calDate.month,
+        }),
+      };
+    }
+  }
+
+  return null;
+}
+
+function computePersonaStatusBadge(dirName, manifest = null, now = new Date()) {
+  const manifestBadge = resolveManifestStatusBadge(manifest, now);
+  if (manifestBadge) return manifestBadge;
+
   if (dirName === 'hajimi-persona') {
     return {
       tone: 'indigo',
@@ -61,7 +196,7 @@ function computePersonaStatusBadge(dirName) {
   };
 }
 
-function getPersonasSnapshot() {
+function getPersonasSnapshot(now = new Date()) {
   const globalConfig = safeReadJson(CONFIG_JSON_PATH) || {};
   const pluginStates = globalConfig.plugins || {};
 
@@ -173,7 +308,7 @@ function getPersonasSnapshot() {
       realisticLabel: '写实形象 (默认)',
       secondaryUrl: encodeImg(secondaryFile),
       secondaryLabel,
-      badge: computePersonaStatusBadge(dirName),
+      badge: computePersonaStatusBadge(dirName, manifest, now),
       customizationLink: `customization://${dirName}`,
     });
   }
