@@ -507,7 +507,8 @@
       const showSecondary = hasSecondary && selectedImageMode === 'secondary';
       const currentImgUrl = showSecondary ? target.secondaryUrl : (target.realisticUrl || target.logoUrl);
 
-      const badgeTone = target.badge?.tone || 'indigo';
+      const activeBadge = (showSecondary && target.secondaryBadge) ? target.secondaryBadge : target.badge;
+      const badgeTone = activeBadge?.tone || 'indigo';
       const promptsHtml = (target.suggestedPrompts || []).map(p =>
         `<button class="prompt-btn" data-prompt="${escapeHtml(p)}" title="点击复制唤醒词">💬 “${escapeHtml(p)}”</button>`
       ).join('');
@@ -520,7 +521,7 @@
               <h2 class="persona-name">${escapeHtml(target.displayName)}</h2>
               <span class="tag ${target.enabled ? 'tag-active' : 'tag-preview'}">${target.enabled ? '● 正在使用' : '○ 预览中 (未启用)'}</span>
             </div>
-            ${target.badge ? `<div class="status-badge ${badgeTone}">${escapeHtml(target.badge.text)}</div>` : ''}
+            ${activeBadge ? `<div class="status-badge ${badgeTone}">${escapeHtml(activeBadge.text)}</div>` : ''}
           </div>
         </div>
         <div class="persona-desc">${escapeHtml(target.description)}</div>

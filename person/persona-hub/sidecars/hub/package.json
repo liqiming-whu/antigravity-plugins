@@ -2,5 +2,8 @@
   "name": "persona_hub",
   "version": "1.0.0",
   "type": "module",
-  "description": "Persona & Quota Hub Sidecar"
+  "description": "Persona & Quota Hub Sidecar",
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  }
 }
