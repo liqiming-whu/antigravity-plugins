@@ -1,0 +1,17 @@
+{
+  "name": "environment-context",
+  "displayName": "环境上下文 (Environment Context)",
+  "version": "1.0.0",
+  "description": "Prefix-stable real-world environment context for Antigravity: injects local time, weekday, weather (Open-Meteo/MET Norway/wttr.in fallback), battery, and host device info via append-only hooks with smart throttling and an interactive MCP App settings panel.",
+  "author": {
+    "name": "liqiming-whu",
+    "url": "https://github.com/liqiming-whu"
+  },
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/liqiming-whu/antigravity-plugins",
+  "suggestedPrompts": [
+    "打开环境上下文设置面板（/env）",
+    "查看当前实时环境快照（天气、电量和注入预览）",
+    "把环境上下文城市改成上海，并开启地点显示"
+  ]
+}

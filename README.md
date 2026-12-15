@@ -2,12 +2,13 @@
 
 # ✨ Antigravity Plugins
 
-**个人定制的 Google Antigravity 角色人设与侧边栏中控插件合集**
+**个人定制的 Google Antigravity 角色人设、侧边栏中控与环境上下文插件合集**
 
 [![Platform](https://img.shields.io/badge/Platform-Google%20Antigravity-6366F1?style=flat-square)](#)
 [![Personas](https://img.shields.io/badge/Personas-Hajimi%20%7C%20XiaoKe-EC4899?style=flat-square)](#)
 [![Sidecar UI](https://img.shields.io/badge/Sidecar-Persona%20Hub-10B981?style=flat-square)](#)
-[![Skill](https://img.shields.io/badge/Bundled%20Skill-persona--assistant-F59E0B?style=flat-square)](#-人设管理-skill)
+[![MCP App](https://img.shields.io/badge/MCP%20App-Environment%20Context-0EA5E9?style=flat-square)](#)
+[![Skill](https://img.shields.io/badge/Bundled%20Skills-persona--assistant%20%7C%20env-F59E0B?style=flat-square)](#-人设管理-skill)
 
 </div>
 
@@ -20,6 +21,7 @@
 | [`person/persona-hub/`](./person/persona-hub) | **人设控制台** (`persona-hub`) | Sidecar 面板 + Skill | 开启 | 右侧边栏实时展示当前激活人设（支持**写实/二次元双形象切换**与**无激活人设容错**）、角色图鉴预览、会话模型与上下文负载监控，并内置 `persona-assistant` 人设管理 Skill。 |
 | [`person/hajimi-persona/`](./person/hajimi-persona) | **哈基米 · 猫娘拍档** (`hajimi-persona`) | 人设规则 | 开启 | 聪明、敏锐、富有创造力的 Gemini 星空银发猫耳工作拍档，内置写实星空猫耳形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
 | [`person/xiaoke-persona/`](./person/xiaoke-persona) | **小克 · 大小姐拍档** (`xiaoke-persona`) | 人设规则 | 关闭 (`disabled: true`) | 端庄优雅、有代码审美洁癖、微傲娇又护短的 Claude 名门大小姐拍档，内置午后书房写实形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
+| [`environment-context/`](./environment-context) | **环境上下文** (`environment-context`) | Hooks + MCP App + Skill | 开启 | 保持提示前缀稳定的现实环境注入插件（时间、星期、三级容错天气、本机电源与设备信息）：默认**智能节流**按变化尾部追加完整替代快照，附带侧边栏 + 全局 MCP App 图形设置面板与 `/env` 技能，并支持独立 Custom Agent 按路径挂载。 |
 
 ---
 
@@ -80,17 +82,107 @@
 将仓库中的插件目录复制到 Antigravity 全局插件目录 `~/.gemini/config/plugins/`（或工作区 `.agents/plugins/`）下即可自动发现并加载：
 
 ```bash
-# macOS / Linux
-cp -r person/hajimi-persona ~/.gemini/config/plugins/hajimi-persona
-cp -r person/xiaoke-persona ~/.gemini/config/plugins/xiaoke-persona
-cp -r person/persona-hub    ~/.gemini/config/plugins/persona-hub
+# macOS / Linux（请在仓库根目录执行：先校验全部源清单，再使用唯一暂存目录复制与校验，失败自动回滚不删旧安装）
+set -euo pipefail
+root="$HOME/.gemini/config/plugins"
+pairs=("person/hajimi-persona:hajimi-persona" "person/xiaoke-persona:xiaoke-persona" "person/persona-hub:persona-hub" "environment-context:environment-context")
+for pair in "${pairs[@]}"; do
+  src="${pair%%:*}"
+  if [ ! -f "$src/plugin.json" ]; then
+    echo "缺少插件清单: $src/plugin.json（请在仓库根目录运行）" >&2
+    exit 1
+  fi
+done
+mkdir -p "$root"
+for pair in "${pairs[@]}"; do
+  src="${pair%%:*}"; name="${pair##*:}"
+  dst="$root/$name"
+  stage="$(mktemp -d "$root/.${name}.staging.XXXXXX")"
+  bak="$root/.${name}.bak.$$.$(date +%s)"
+  if ! cp -R "$src/." "$stage/" || [ ! -f "$stage/plugin.json" ]; then
+    rm -rf "$stage"
+    echo "复制或校验失败: $src" >&2
+    exit 1
+  fi
+  if [ -d "$dst" ]; then
+    if ! mv "$dst" "$bak"; then
+      rm -rf "$stage"
+      exit 1
+    fi
+  fi
+  if mv "$stage" "$dst"; then
+    rm -rf "$bak"
+  else
+    if [ -d "$bak" ]; then mv "$bak" "$dst"; fi
+    rm -rf "$stage"
+    exit 1
+  fi
+done
 ```
 
 ```powershell
-# Windows (PowerShell)
-Copy-Item -Recurse -Force person\hajimi-persona "$env:USERPROFILE\.gemini\config\plugins\hajimi-persona"
-Copy-Item -Recurse -Force person\xiaoke-persona "$env:USERPROFILE\.gemini\config\plugins\xiaoke-persona"
-Copy-Item -Recurse -Force person\persona-hub    "$env:USERPROFILE\.gemini\config\plugins\persona-hub"
+# Windows (PowerShell)（请在仓库根目录执行：先校验全部源清单，再备份现有安装并原地覆盖，复制失败自动回滚）
+$ErrorActionPreference = 'Stop'
+$plugins = @{
+  "person\hajimi-persona" = "hajimi-persona"
+  "person\xiaoke-persona" = "xiaoke-persona"
+  "person\persona-hub"    = "persona-hub"
+  "environment-context"   = "environment-context"
+}
+foreach ($src in $plugins.Keys) {
+  if (-not (Test-Path (Join-Path $src "plugin.json"))) { throw "缺少插件清单: $src\plugin.json（请在仓库根目录运行）" }
+}
+$root = "$env:USERPROFILE\.gemini\config\plugins"
+New-Item -ItemType Directory -Force $root | Out-Null
+foreach ($kv in $plugins.GetEnumerator()) {
+  $dst = Join-Path $root $kv.Value
+  $bak = Join-Path $root (".{0}.bak.{1}" -f $kv.Value, [Guid]::NewGuid().ToString('N').Substring(0, 8))
+  $hadDst = Test-Path $dst
+  $bakHashes = @{}
+  if ($hadDst) {
+    Copy-Item -Recurse -Force $dst $bak -ErrorAction Stop
+    $bakBase = (Resolve-Path $bak).Path
+    Get-ChildItem -LiteralPath $bak -Recurse -File | ForEach-Object {
+      $rel = $_.FullName.Substring($bakBase.Length).TrimStart('\', '/')
+      $bakHashes[$rel] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }
+  }
+  $installed = $false
+  try {
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $kv.Key "*") $dst -ErrorAction Stop
+    if (-not (Test-Path (Join-Path $dst "plugin.json"))) { throw "目标清单缺失: $dst" }
+    $installed = $true
+  } catch {
+    if ($hadDst -and (Test-Path $bak)) {
+      try {
+        Copy-Item -Recurse -Force (Join-Path $bak "*") $dst -ErrorAction Stop
+        $dstBase = (Resolve-Path $dst).Path
+        Get-ChildItem -LiteralPath $dst -Recurse -File | ForEach-Object {
+          $rel = $_.FullName.Substring($dstBase.Length).TrimStart('\', '/')
+          if (-not $bakHashes.ContainsKey($rel)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop }
+        }
+        Get-ChildItem -LiteralPath $dst -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
+          if (-not (Get-ChildItem -LiteralPath $_.FullName -Force)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+        }
+        $restoredHashes = @{}
+        Get-ChildItem -LiteralPath $dst -Recurse -File | ForEach-Object {
+          $rel = $_.FullName.Substring($dstBase.Length).TrimStart('\', '/')
+          $restoredHashes[$rel] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+        }
+        if ($restoredHashes.Count -ne $bakHashes.Count) { throw "回滚文件数量校验失败: $dst" }
+        foreach ($rel in $bakHashes.Keys) {
+          if (-not $restoredHashes.ContainsKey($rel) -or $restoredHashes[$rel] -ne $bakHashes[$rel]) { throw "回滚内容校验失败: $rel" }
+        }
+        Remove-Item -Recurse -Force $bak -ErrorAction SilentlyContinue
+      } catch {
+        Write-Warning "自动回滚校验失败，原始备份已保留于: $bak"
+      }
+    }
+    throw
+  }
+  if ($installed -and (Test-Path $bak)) { Remove-Item -Recurse -Force $bak -ErrorAction SilentlyContinue }
+}
 ```
 
 ### 2. 切换人设与唤出面板

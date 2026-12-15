@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Environment Context">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="42" y1="24" x2="80" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="cloud" x1="30" y1="54" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#bg)"/>
+  <circle cx="76" cy="46" r="17" fill="url(#sun)"/>
+  <path d="M40 86h46a16 16 0 0 0 2.5-31.8A22 22 0 0 0 46 49a18 18 0 0 0-6 37Z" fill="url(#cloud)"/>
+  <rect x="34" y="94" width="60" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.24"/>
+  <rect x="34" y="94" width="38" height="8" rx="4" fill="#34D399"/>
+</svg>

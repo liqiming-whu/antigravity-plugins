@@ -1,0 +1,1541 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Environment Context</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-page: var(--color-background-primary, #f6f7f9);
+      --bg-card: var(--color-background-secondary, #ffffff);
+      --bg-subtle: var(--color-background-tertiary, rgba(120, 130, 145, 0.1));
+      --text-main: var(--color-text-primary, #171a21);
+      --text-muted: var(--color-text-secondary, #5c6574);
+      --text-soft: var(--color-text-tertiary, #7f8897);
+      --border: var(--color-border-primary, rgba(120, 130, 145, 0.22));
+      --accent: var(--color-text-info, #3b82f6);
+      --accent-soft: rgba(59, 130, 246, 0.13);
+      --success: var(--color-text-success, #16a34a);
+      --warning: var(--color-text-warning, #d97706);
+      --danger: var(--color-text-danger, #dc2626);
+      --font-ui: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --radius: 12px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg-page: var(--color-background-primary, #12141a);
+        --bg-card: var(--color-background-secondary, #1a1d26);
+        --bg-subtle: var(--color-background-tertiary, rgba(255, 255, 255, 0.07));
+        --text-main: var(--color-text-primary, #eef1f7);
+        --text-muted: var(--color-text-secondary, #9ba4b5);
+        --text-soft: var(--color-text-tertiary, #737d90);
+        --border: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+        --accent-soft: rgba(96, 165, 250, 0.18);
+      }
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-page: var(--color-background-primary, #12141a);
+      --bg-card: var(--color-background-secondary, #1a1d26);
+      --bg-subtle: var(--color-background-tertiary, rgba(255, 255, 255, 0.07));
+      --text-main: var(--color-text-primary, #eef1f7);
+      --text-muted: var(--color-text-secondary, #9ba4b5);
+      --text-soft: var(--color-text-tertiary, #737d90);
+      --border: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+      --accent-soft: rgba(96, 165, 250, 0.18);
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .app {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 13px 14px;
+    }
+
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .hero-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .weather-icon {
+      font-size: 32px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .hero-title {
+      font-size: 16px;
+      font-weight: 650;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .hero-temp {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .hero-sub {
+      color: var(--text-muted);
+      font-size: 12px;
+      margin-top: 2px;
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+
+    .pill.ok { color: var(--success); }
+    .pill.warn { color: var(--warning); }
+    .pill.err { color: var(--danger); }
+
+    button {
+      font-family: inherit;
+      font-size: 12.5px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-main);
+      padding: 6px 11px;
+      cursor: pointer;
+      transition: opacity 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled, select:disabled, input:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    button.primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    button.ghost { background: transparent; }
+
+    .context-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .section-title { font-size: 13px; font-weight: 650; letter-spacing: 0.01em; }
+    .hint { font-size: 11.5px; color: var(--text-muted); }
+
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    @media (max-width: 440px) {
+      .mode-grid { grid-template-columns: 1fr; }
+    }
+
+    .mode-btn {
+      text-align: left;
+      padding: 9px 10px;
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      background: var(--bg-subtle);
+      border: 1px solid transparent;
+    }
+
+    .mode-btn.active { background: var(--accent-soft); border-color: var(--accent); }
+    .mode-name { font-weight: 650; font-size: 12.5px; color: var(--text-main); }
+    .mode-desc { font-size: 11px; color: var(--text-muted); line-height: 1.35; }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 0;
+    }
+
+    .row + .row { border-top: 1px solid var(--border); }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 460px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 11.5px; color: var(--text-muted); font-weight: 500; }
+    .input-row { display: flex; gap: 6px; }
+
+    input[type="text"], select {
+      width: 100%;
+      padding: 6px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+    }
+
+    input[type="text"]:focus, select:focus { border-color: var(--accent); }
+
+    .switch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .switch input {
+      appearance: none;
+      width: 34px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--border);
+      position: relative;
+      cursor: pointer;
+      transition: background 0.16s ease;
+      flex-shrink: 0;
+      margin: 0;
+    }
+
+    .switch input::after {
+      content: "";
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ffffff;
+      top: 3px;
+      left: 3px;
+      transition: transform 0.16s ease;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    }
+
+    .switch input:checked { background: var(--accent); }
+    .switch input:checked::after { transform: translateX(14px); }
+
+    .toggle-group { padding: 8px 0; }
+    .toggle-group + .toggle-group { border-top: 1px solid var(--border); }
+
+    .sub-toggles {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      padding: 8px 0 2px 14px;
+    }
+
+    .check-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-main);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .check-chip input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+
+    .preview-box {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--bg-page);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .diag-list { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--text-muted); }
+    .diag-item strong { color: var(--text-main); font-weight: 600; }
+    .toast { font-size: 12px; color: var(--accent); min-height: 18px; }
+    .toast.err { color: var(--danger); }
+    .toast.warn { color: var(--warning); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <div class="card">
+      <div class="hero">
+        <div class="hero-left">
+          <div class="weather-icon" id="heroIcon">🌡️</div>
+          <div>
+            <div class="hero-title">
+              <span id="heroPlace">环境上下文</span>
+              <span class="hero-temp" id="heroTemp"></span>
+            </div>
+            <div class="hero-sub" id="heroSub">正在加载环境数据…</div>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <span class="pill" id="batteryPill">--</span>
+          <button id="refreshBtn" class="primary" type="button">立即刷新</button>
+        </div>
+      </div>
+
+      <div class="context-bar hidden" id="contextBar">
+        <span class="hint" id="contextHint">可在当前对话手动把实时环境附加到下一条消息</span>
+        <div class="hero-actions">
+          <button id="attachBtn" type="button">附加到下条消息</button>
+          <button id="clearAttachBtn" class="ghost hidden" type="button">清除附加</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="settingsCard">
+      <div class="section-head">
+        <div>
+          <div class="section-title" id="strategyTitle">注入与缓存策略</div>
+          <div class="hint" id="strategyHint">仅在轨迹尾部追加完整快照，保持 System Prompt 前缀稳定</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="enabledToggle" />
+          <span id="enabledLabel">已启用</span>
+        </label>
+      </div>
+
+      <div class="mode-grid" id="modeGrid"></div>
+
+      <div class="row" id="intervalRow" style="margin-top: 10px; padding-bottom: 0;">
+        <span class="hint" id="intervalLabel">无变化时的定时同步间隔</span>
+        <select id="intervalSelect" style="width: auto; min-width: 120px;"></select>
+      </div>
+    </div>
+
+    <div class="card" id="weatherCard">
+      <div class="section-head">
+        <div class="section-title" id="weatherSectionTitle">地点与天气源</div>
+        <div class="toast" id="toast"></div>
+      </div>
+      <div class="form-grid">
+        <div class="field full">
+          <label for="cityInput" id="cityLabel">城市名称</label>
+          <div class="input-row">
+            <input type="text" id="cityInput" placeholder="例如 武汉 / Shanghai" />
+            <button id="saveCityBtn" type="button">保存</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="langSelect" id="langLabel">语言</label>
+          <select id="langSelect">
+            <option value="zh">中文</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="providerSelect" id="providerLabel">天气提供方</label>
+          <select id="providerSelect">
+            <option value="auto">auto (Open-Meteo → MET → wttr)</option>
+            <option value="open-meteo">Open-Meteo</option>
+            <option value="met-norway">MET Norway</option>
+            <option value="wttr.in">wttr.in</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="refreshSelect" id="refreshLabel">天气刷新周期</label>
+          <select id="refreshSelect"></select>
+        </div>
+        <div class="field">
+          <label for="deviceNameInput" id="deviceNameLabel">自定义设备名（可选）</label>
+          <div class="input-row">
+            <input type="text" id="deviceNameInput" placeholder="留空则使用本机名称" />
+            <button id="saveDeviceBtn" type="button">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="itemsCard">
+      <div class="section-head">
+        <div class="section-title" id="itemsTitle">注入项目</div>
+        <span class="hint" id="itemsHint">勾选即保存，下轮自动生效</span>
+      </div>
+      <div id="togglesRoot"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <div class="section-title" id="previewTitle">模型可见预览</div>
+        <button id="resetBtn" class="ghost" type="button">恢复默认</button>
+      </div>
+      <pre class="preview-box" id="previewBox">加载中…</pre>
+      <div class="diag-list" id="diagList" style="margin-top: 10px;"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const PROTOCOL_VERSION = '2026-01-26';
+      // Strictly greater than server single refresh caps (5/7/9s) and total queued RPC budget (16s) (R-W08, R4-N01)
+      const RPC_TIMEOUT_MS = 20_000;
+      let nextRpcId = 1;
+      const pendingRpc = new Map();
+      let trustedHostOrigin = null;
+      let hostCapabilities = {};
+      let currentPayload = null;
+      let latestRenderedConfigEpoch = 1n;
+      let latestRenderedConfigVersion = -1;
+      let latestRenderedNowMs = -1;
+      let legacyResetEpoch = null;
+      let legacyResetNowMs = -1;
+      let inCorruptState = false;
+      let invalidationEpoch = 0;
+      let attachInvalidationEpoch = 0;
+      let hostNotificationSeq = 0;
+      let pendingTrustedResync = false;
+      let actionQueue = Promise.resolve();
+      let busyActions = 0;
+      let hasAttachedContext = false;
+      const fieldEditGen = { city: 0, customDeviceName: 0 };
+      const fieldSavedGen = { city: 0, customDeviceName: 0 };
+
+      const $ = (id) => document.getElementById(id);
+      const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+      const isSafeNonNegInt = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+      const isValidTimestamp = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+      const isValidConfigEpoch = (v) =>
+        (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1) ||
+        (typeof v === 'string' && /^[1-9]\d*$/.test(v));
+      const parseEpochBig = (v) => (isValidConfigEpoch(v) ? BigInt(v) : 1n);
+      const compareConfigStamp = (eA, vA, eB, vB) => {
+        const ba = typeof eA === 'bigint' ? eA : parseEpochBig(eA);
+        const bb = typeof eB === 'bigint' ? eB : parseEpochBig(eB);
+        if (ba !== bb) return ba < bb ? -1 : 1;
+        return vA < vB ? -1 : vA > vB ? 1 : 0;
+      };
+      const bumpInvalidation = (includeGlobal = true) => {
+        attachInvalidationEpoch++;
+        if (includeGlobal) invalidationEpoch++;
+      };
+      const isFieldDirty = (key) => fieldEditGen[key] !== fieldSavedGen[key];
+
+      function supportsServerTools() {
+        return Boolean(hostCapabilities && hostCapabilities.serverTools);
+      }
+
+      // Strict SEP-1865 check: requires updateModelContext to be a plain object with valid text modality (R-W06)
+      function supportsTextModelContext() {
+        const cap = hostCapabilities && hostCapabilities.updateModelContext;
+        if (!isPlainObj(cap)) return false;
+        return isPlainObj(cap.text) || cap.text === true;
+      }
+
+      function isValidAttachableAppPayload(sc) {
+        return Boolean(
+          isPlainObj(sc) &&
+            sc.ok === true &&
+            isPlainObj(sc.settings) &&
+            sc.settings.enabled === true &&
+            isSafeNonNegInt(sc.configVersion) &&
+            isValidTimestamp(sc.nowMs) &&
+            typeof sc.preview === 'string' &&
+            sc.preview.trim().length > 0,
+        );
+      }
+
+      function applyTheme(ctx) {
+        if (!ctx || typeof ctx !== 'object') return;
+        if (ctx.theme === 'dark' || ctx.theme === 'light') {
+          document.documentElement.setAttribute('data-theme', ctx.theme);
+          document.documentElement.style.colorScheme = ctx.theme;
+        }
+        const vars = ctx.styles && ctx.styles.variables;
+        if (vars && typeof vars === 'object') {
+          for (const [k, v] of Object.entries(vars)) {
+            if (typeof k === 'string' && k.startsWith('--') && typeof v === 'string') {
+              document.documentElement.style.setProperty(k, v);
+            }
+          }
+        }
+      }
+
+      function sendRpc(method, params, timeoutMs) {
+        const id = nextRpcId++;
+        const limit = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : RPC_TIMEOUT_MS;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if (pendingRpc.has(id)) {
+              pendingRpc.delete(id);
+              reject(new Error('RPC timeout'));
+            }
+          }, limit);
+          pendingRpc.set(id, { resolve, reject, timer });
+          const targetOrigin = trustedHostOrigin && trustedHostOrigin !== 'null' ? trustedHostOrigin : '*';
+          window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, targetOrigin);
+        });
+      }
+
+      function sendNotification(method, params) {
+        const targetOrigin = trustedHostOrigin && trustedHostOrigin !== 'null' ? trustedHostOrigin : '*';
+        window.parent.postMessage({ jsonrpc: '2.0', method, params }, targetOrigin);
+      }
+
+      function reportSize() {
+        const height = Math.min(800, Math.max(240, document.documentElement.scrollHeight));
+        sendNotification('ui/notifications/size-changed', { height });
+      }
+
+      async function callServerTool(name, args) {
+        if (!supportsServerTools()) {
+          throw new Error(t('宿主不支持面板工具调用', 'Host does not support serverTools'));
+        }
+        const result = await sendRpc('tools/call', { name, arguments: args || {} });
+        if (!result || typeof result !== 'object') {
+          throw new Error('Malformed tool response');
+        }
+        if (result.isError) {
+          const msg = result.content && result.content[0] && result.content[0].text;
+          throw new Error(msg || 'Tool call failed');
+        }
+        return result;
+      }
+
+      function setToast(text, level) {
+        const el = $('toast');
+        el.textContent = text || '';
+        el.className = 'toast' + (level ? ' ' + level : '');
+      }
+
+      /**
+       * Keeps settings inputs and save controls interactive so edits queue cleanly during refreshes,
+       * while disabling non-idempotent bulk action buttons (refresh/reset/attach) while in flight (R-W07).
+       */
+      function syncControlDisabledState() {
+        const canEdit = supportsServerTools();
+        const isBusy = busyActions > 0;
+        const root = $('app');
+        const controls = root.querySelectorAll('button, select, input');
+        for (const el of controls) {
+          if (el.id === 'attachBtn' || el.id === 'clearAttachBtn') {
+            el.disabled = isBusy || !supportsTextModelContext();
+          } else if (el.id === 'refreshBtn' || el.id === 'resetBtn') {
+            el.disabled = isBusy || !canEdit;
+          } else {
+            el.disabled = !canEdit;
+          }
+        }
+      }
+
+      function enqueueAction(fn) {
+        busyActions++;
+        syncControlDisabledState();
+        const task = actionQueue.then(fn, fn);
+        actionQueue = task.catch(() => {});
+        return task.finally(() => {
+          busyActions = Math.max(0, busyActions - 1);
+          syncControlDisabledState();
+        });
+      }
+
+      function t(zh, en) {
+        const lang = currentPayload && currentPayload.settings ? currentPayload.settings.language : 'zh';
+        return lang === 'en' ? en : zh;
+      }
+
+      function pickIcon(condition) {
+        const s = String(condition || '');
+        if (/雷|thunder/i.test(s)) return '⛈️';
+        if (/雪|snow|sleet|冰/i.test(s)) return '❄️';
+        if (/雨|rain|drizzle|shower/i.test(s)) return '🌧️';
+        if (/雾|霾|fog|mist|haze|smoke/i.test(s)) return '🌫️';
+        if (/阴|overcast/i.test(s)) return '☁️';
+        if (/云|cloud|fair/i.test(s)) return '⛅';
+        if (/晴|clear|sunny/i.test(s)) return '☀️';
+        return '🌡️';
+      }
+
+      const TOGGLE_GROUPS = [
+        { key: 'injectTime', zh: '当前时间', en: 'Local time' },
+        { key: 'injectTimezone', zh: '时区', en: 'Time zone' },
+        { key: 'injectWeekday', zh: '星期', en: 'Weekday' },
+        {
+          key: 'injectWeather',
+          zh: '天气',
+          en: 'Weather',
+          refetch: 'weather',
+          children: [
+            { key: 'showLocation', zh: '地点', en: 'Location' },
+            { key: 'showCondition', zh: '天气状况', en: 'Condition' },
+            { key: 'showTemperature', zh: '温度', en: 'Temperature' },
+            { key: 'showFeelsLike', zh: '体感温度', en: 'Feels like' },
+            { key: 'showHumidity', zh: '湿度', en: 'Humidity' },
+            { key: 'showWind', zh: '风速', en: 'Wind' },
+          ],
+        },
+        {
+          key: 'injectBattery',
+          zh: '电量',
+          en: 'Battery',
+          children: [{ key: 'showCharging', zh: '电源状态', en: 'Power status' }],
+        },
+        {
+          key: 'injectDevice',
+          zh: '设备信息',
+          en: 'Device info',
+          children: [
+            { key: 'showDeviceName', zh: '设备名称', en: 'Name' },
+            { key: 'showDeviceModel', zh: '设备型号', en: 'Model' },
+            { key: 'showDevicePlatform', zh: '平台', en: 'Platform' },
+          ],
+        },
+      ];
+
+      function describeRefreshOutcome(outcome, fallbackSuccess) {
+        if (!outcome || typeof outcome !== 'object') {
+          return { text: fallbackSuccess, level: '' };
+        }
+        if (outcome.timedOut) {
+          return {
+            text: t('刷新超时，后台仍在继续获取', 'Refresh timed out; continuing in background'),
+            level: 'warn',
+          };
+        }
+        const failures = [];
+        if (outcome.weather && outcome.weather.status === 'failed') {
+          failures.push(t('天气', 'weather') + (outcome.weather.error ? `: ${outcome.weather.error}` : ''));
+        }
+        if (outcome.system && outcome.system.status === 'failed') {
+          failures.push(t('本机传感器', 'host') + (outcome.system.error ? `: ${outcome.system.error}` : ''));
+        }
+        if (failures.length > 0) {
+          return {
+            text: t('刷新部分失败：', 'Partial failure: ') + failures.join('; '),
+            level: 'err',
+          };
+        }
+        return { text: fallbackSuccess, level: '' };
+      }
+
+      function savePatch(patch, refetch, noteText, clearDirtyKey) {
+        const capturedGen = clearDirtyKey ? fieldEditGen[clearDirtyKey] : 0;
+        return enqueueAction(async () => {
+          const reqInvalidationEpoch = invalidationEpoch;
+          setToast(t('正在保存…', 'Saving…'), '');
+          try {
+            const res = await callServerTool('env_app_save_settings', {
+              patch,
+              refetch: refetch || 'none',
+            });
+            if (res && res.structuredContent) {
+              const accepted = renderAppPayload(res.structuredContent, {
+                startedInvalidationEpoch: reqInvalidationEpoch,
+              });
+              if (accepted) {
+                if (clearDirtyKey && fieldEditGen[clearDirtyKey] === capturedGen) {
+                  fieldSavedGen[clearDirtyKey] = capturedGen;
+                }
+                const feedback = describeRefreshOutcome(
+                  res.structuredContent.refreshOutcome,
+                  noteText || t('已保存', 'Saved'),
+                );
+                setToast(feedback.text, feedback.level);
+              }
+            }
+          } catch (err) {
+            if (currentPayload) renderAppPayload(currentPayload, { revertLocalControls: true });
+            setToast(t('保存失败：', 'Save failed: ') + err.message, 'err');
+          }
+        });
+      }
+
+      function renderBatteryPill(payload) {
+        const st = payload.state || {};
+        const fresh = payload.freshness || {};
+        const diag = payload.diagnostics || {};
+        const batPill = $('batteryPill');
+        batPill.className = 'pill';
+
+        if (st.battery && typeof st.battery.percentage === 'number') {
+          const pct = Math.round(st.battery.percentage);
+          const bState = st.battery.state || (st.battery.charging ? 'charging' : 'discharging');
+          if (bState === 'charging') {
+            batPill.textContent = `⚡ ${pct}%`;
+            batPill.classList.add('ok');
+          } else if (bState === 'full') {
+            batPill.textContent = `🔌 ${pct}% · ${t('已充满', 'Full')}`;
+            batPill.classList.add('ok');
+          } else if (bState === 'ac_power' || bState === 'plugged_not_charging') {
+            batPill.textContent = `🔌 ${pct}%`;
+            batPill.classList.add('ok');
+          } else {
+            batPill.textContent = `🔋 ${pct}%`;
+            batPill.classList.add(pct <= 20 ? 'warn' : 'ok');
+          }
+          return;
+        }
+        if (fresh.batteryExpired) {
+          batPill.textContent = t('⏳ 电量已过期', '⏳ Battery expired');
+          batPill.classList.add('warn');
+        } else if (diag.systemError) {
+          batPill.textContent = t('⚠️ 传感器采集失败', '⚠️ Sensor error');
+          batPill.classList.add('err');
+        } else if (!fresh.systemCapturedAt) {
+          batPill.textContent = t('⏳ 等待采集', '⏳ Pending');
+        } else {
+          batPill.textContent = t('🖥️ 无电池/台式机', '🖥️ No battery');
+        }
+      }
+
+      function requestTrustedResync() {
+        if (!supportsServerTools() || pendingTrustedResync) return;
+        pendingTrustedResync = true;
+        enqueueAction(async () => {
+          const reqInvalidationEpoch = invalidationEpoch;
+          try {
+            const res = await callServerTool('env_app_get_state', { ensureFresh: false });
+            if (res && res.structuredContent) {
+              renderAppPayload(res.structuredContent, {
+                startedInvalidationEpoch: reqInvalidationEpoch,
+              });
+            }
+          } catch {
+            // ignore transient resync error; user can manually refresh
+          } finally {
+            pendingTrustedResync = false;
+          }
+        });
+      }
+
+      /**
+       * Unified monotonic state renderer (R-B06, R4-B04, R4-W05):
+       * - Validates all required fields (including string preview) BEFORE mutating state.
+       * - Uses (configEpoch, configVersion) as primary ordering key so wall-clock rollback
+       *   never blocks a higher-version update or disable; timestamps only break ties within
+       *   the same stamp or guard legacy same-epoch resets.
+       */
+      function renderAppPayload(payload, opts) {
+        const options = opts || {};
+        if (
+          !isPlainObj(payload) ||
+          typeof payload.ok !== 'boolean' ||
+          !isPlainObj(payload.settings) ||
+          typeof payload.settings.enabled !== 'boolean' ||
+          typeof payload.preview !== 'string' ||
+          (payload.configEpoch !== undefined && !isValidConfigEpoch(payload.configEpoch)) ||
+          !isSafeNonNegInt(payload.configVersion) ||
+          !isValidTimestamp(payload.nowMs)
+        ) {
+          return false;
+        }
+
+        const hasExplicitEpoch = payload.configEpoch !== undefined;
+        const incomingEpoch = hasExplicitEpoch ? BigInt(payload.configEpoch) : 1n;
+        const incomingVer = payload.configVersion;
+        const incomingNow = payload.nowMs;
+        const stampCmp = compareConfigStamp(
+          incomingEpoch,
+          incomingVer,
+          latestRenderedConfigEpoch,
+          latestRenderedConfigVersion,
+        );
+
+        if (!options.revertLocalControls) {
+          if (
+            payload.ok === true &&
+            options.fromExplicitReset !== true &&
+            options.startedInvalidationEpoch !== undefined &&
+            options.startedInvalidationEpoch !== invalidationEpoch
+          ) {
+            return false;
+          }
+
+          if (payload.ok === false) {
+            if (hasExplicitEpoch && incomingEpoch < latestRenderedConfigEpoch) return false;
+            if (legacyResetEpoch !== null && incomingEpoch === legacyResetEpoch && incomingNow < legacyResetNowMs) {
+              return false;
+            }
+            if (inCorruptState && stampCmp === 0 && incomingNow < latestRenderedNowMs) {
+              return false;
+            }
+            inCorruptState = true;
+            bumpInvalidation(true);
+            latestRenderedNowMs = incomingNow;
+            if (stampCmp > 0) {
+              latestRenderedConfigEpoch = incomingEpoch;
+              latestRenderedConfigVersion = incomingVer;
+            }
+          } else if (options.fromExplicitReset === true) {
+            if (options.startedNotifSeq !== undefined && options.startedNotifSeq !== hostNotificationSeq) {
+              return false;
+            }
+            if (incomingEpoch < latestRenderedConfigEpoch) return false;
+            const advancedEpoch = incomingEpoch > latestRenderedConfigEpoch;
+            if (!advancedEpoch && incomingNow < latestRenderedNowMs) return false;
+            inCorruptState = false;
+            bumpInvalidation(true);
+            if (!advancedEpoch && incomingVer <= latestRenderedConfigVersion) {
+              // Legacy server reset version inside same epoch; fence pre-reset payloads by timestamp
+              legacyResetEpoch = incomingEpoch;
+              legacyResetNowMs = incomingNow;
+            } else {
+              legacyResetEpoch = null;
+              legacyResetNowMs = -1;
+            }
+            latestRenderedConfigEpoch = incomingEpoch;
+            latestRenderedConfigVersion = incomingVer;
+            latestRenderedNowMs = incomingNow;
+          } else if (inCorruptState) {
+            if (legacyResetEpoch !== null && incomingEpoch === legacyResetEpoch && incomingNow < legacyResetNowMs) {
+              return false;
+            }
+            const postCorruptSameStampRecovery =
+              options.startedInvalidationEpoch === invalidationEpoch &&
+              stampCmp === 0;
+            if (stampCmp <= 0 && !postCorruptSameStampRecovery) return false;
+            inCorruptState = false;
+            if (legacyResetEpoch !== null && incomingEpoch > legacyResetEpoch) {
+              legacyResetEpoch = null;
+              legacyResetNowMs = -1;
+            }
+            if (payload.settings.enabled === false) bumpInvalidation(true);
+            latestRenderedConfigEpoch = incomingEpoch;
+            latestRenderedConfigVersion = incomingVer;
+            latestRenderedNowMs = incomingNow;
+          } else {
+            if (legacyResetEpoch !== null && incomingEpoch === legacyResetEpoch && incomingNow < legacyResetNowMs) {
+              return false;
+            }
+            if (stampCmp < 0) return false;
+            if (stampCmp === 0 && incomingNow < latestRenderedNowMs) return false;
+            if (legacyResetEpoch !== null && incomingEpoch > legacyResetEpoch) {
+              legacyResetEpoch = null;
+              legacyResetNowMs = -1;
+            }
+            // Any accepted AppPayload disable state must also advance invalidationEpoch so
+            // same-version/same-timestamp in-flight attach RPCs cannot re-enable or attach (R4-B04).
+            if (payload.settings.enabled === false) bumpInvalidation(true);
+            latestRenderedConfigEpoch = incomingEpoch;
+            latestRenderedConfigVersion = incomingVer;
+            latestRenderedNowMs = incomingNow;
+          }
+        }
+
+        currentPayload = payload;
+        const s = payload.settings;
+        const st = payload.state || {};
+        const fresh = payload.freshness || {};
+        const diag = payload.diagnostics || {};
+        const supported = payload.supportedOptions || {};
+
+        const w = st.weather;
+        const place = (st.location && st.location.city) || s.city;
+        $('heroIcon').textContent = s.injectWeather && w ? pickIcon(w.condition) : '🌐';
+        $('heroPlace').textContent = place;
+        $('heroTemp').textContent =
+          s.injectWeather && w && typeof w.temperature === 'number'
+            ? `${Number(w.temperature.toFixed(1))}°C`
+            : '';
+
+        const subParts = [];
+        if (payload.ok === false) {
+          subParts.push(t('配置文件异常，已暂停自动注入', 'Settings corrupt; injection paused'));
+        } else if (s.injectWeather && w) {
+          subParts.push(w.condition || t('未知', 'Unknown'));
+          if (typeof w.feelsLike === 'number') {
+            subParts.push(t(`体感 ${Number(w.feelsLike.toFixed(1))}°C`, `Feels like ${Number(w.feelsLike.toFixed(1))}°C`));
+          }
+          if (typeof w.humidity === 'number') {
+            subParts.push(t(`湿度 ${Math.round(w.humidity)}%`, `Humidity ${Math.round(w.humidity)}%`));
+          }
+          if (fresh.weather === 'stale') {
+            subParts.push(t('旧缓存', 'stale cache'));
+          }
+        } else if (!s.enabled) {
+          subParts.push(t('环境注入已关闭', 'Injection disabled'));
+        } else if (!s.injectWeather) {
+          subParts.push(t('天气项已关闭', 'Weather field disabled'));
+        } else if (fresh.weather === 'expired') {
+          subParts.push(t('天气缓存已过期', 'Weather expired'));
+        } else {
+          subParts.push(t('天气暂不可用', 'Weather unavailable'));
+        }
+        $('heroSub').textContent = subParts.join(' · ');
+
+        renderBatteryPill(payload);
+        $('refreshBtn').textContent = t('立即刷新', 'Refresh');
+
+        const canAttach = supportsTextModelContext();
+        $('contextBar').classList.toggle('hidden', !canAttach);
+        $('contextHint').textContent = t(
+          '可在当前对话把实时环境作为上下文药丸附加到下一条消息',
+          'Attach live environment as a context pill on your next message',
+        );
+        $('attachBtn').textContent = t('附加到下条消息', 'Attach to next message');
+        $('clearAttachBtn').textContent = t('清除附加', 'Clear');
+        $('clearAttachBtn').classList.toggle('hidden', !hasAttachedContext);
+
+        $('strategyTitle').textContent = t('注入与缓存策略', 'Injection & Cache Strategy');
+        $('strategyHint').textContent = t(
+          '通过钩子在轨迹尾部追加完整快照，不改写 System Prompt，保持已有前缀稳定',
+          'Appends complete superseding snapshots to trajectory tail without modifying System Prompt',
+        );
+        $('enabledToggle').checked = Boolean(s.enabled);
+        $('enabledLabel').textContent = s.enabled ? t('已启用', 'Enabled') : t('已关闭', 'Disabled');
+
+        const modes = [
+          {
+            id: 'smart',
+            name: t('智能节流（推荐）', 'Smart Throttle'),
+            desc: t('首轮注入，之后仅变化或跨间隔才追加完整快照', 'Start + append full snapshot only on change or interval'),
+          },
+          {
+            id: 'every_turn',
+            name: t('每轮必注', 'Every Turn'),
+            desc: t('每次发消息都追加完整环境快照', 'Append full snapshot on every user turn'),
+          },
+          {
+            id: 'session_start_only',
+            name: t('仅会话首轮', 'Session Start Only'),
+            desc: t('仅新会话首次注入，中途可按需手动附加', 'Inject once at session start; manual attach anytime'),
+          },
+        ];
+
+        const modeGrid = $('modeGrid');
+        modeGrid.replaceChildren();
+        for (const m of modes) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mode-btn' + (s.injectionMode === m.id ? ' active' : '');
+          const nameEl = document.createElement('span');
+          nameEl.className = 'mode-name';
+          nameEl.textContent = m.name;
+          const descEl = document.createElement('span');
+          descEl.className = 'mode-desc';
+          descEl.textContent = m.desc;
+          btn.append(nameEl, descEl);
+          btn.addEventListener('click', () => {
+            // Always enqueue mode clicks so rapid smart -> every_turn -> smart sequences converge accurately (R4-W06)
+            savePatch({ injectionMode: m.id }, 'none', t('策略已更新', 'Strategy updated'));
+          });
+          modeGrid.appendChild(btn);
+        }
+
+        $('intervalRow').classList.toggle('hidden', s.injectionMode !== 'smart');
+        $('intervalLabel').textContent = t('无变化时的定时同步间隔', 'Periodic sync interval when unchanged');
+        const intervalSelect = $('intervalSelect');
+        intervalSelect.replaceChildren();
+        const intervalOptions = Array.isArray(supported.intervalSteps) ? [...supported.intervalSteps] : [5, 15, 30, 60];
+        if (!intervalOptions.includes(s.minIntervalMinutes)) intervalOptions.push(s.minIntervalMinutes);
+        intervalOptions.sort((a, b) => a - b);
+        for (const mins of intervalOptions) {
+          const opt = document.createElement('option');
+          opt.value = String(mins);
+          opt.textContent = t(`每 ${mins} 分钟`, `Every ${mins} min`);
+          if (mins === s.minIntervalMinutes) opt.selected = true;
+          intervalSelect.appendChild(opt);
+        }
+
+        $('weatherSectionTitle').textContent = t('地点与天气源', 'Location & Weather');
+        $('cityLabel').textContent = t('城市名称', 'City');
+        $('cityInput').placeholder = t('例如 武汉 / Shanghai', 'e.g. Wuhan / Shanghai');
+        // Never overwrite unsaved user drafts while refreshing (R-W07)
+        if (!isFieldDirty('city') && document.activeElement !== $('cityInput')) {
+          $('cityInput').value = s.city || '';
+        }
+        $('saveCityBtn').textContent = t('保存', 'Save');
+        $('langLabel').textContent = t('注入语言', 'Language');
+        $('langSelect').value = s.language;
+        $('providerLabel').textContent = t('天气提供方', 'Weather Provider');
+        $('providerSelect').value = s.weatherProvider;
+        $('refreshLabel').textContent = t('天气刷新周期', 'Weather Refresh');
+
+        const refreshSelect = $('refreshSelect');
+        refreshSelect.replaceChildren();
+        const refreshOptions = Array.isArray(supported.refreshSteps) ? [...supported.refreshSteps] : [15, 30, 60, 120];
+        if (!refreshOptions.includes(s.weatherRefreshMinutes)) refreshOptions.push(s.weatherRefreshMinutes);
+        refreshOptions.sort((a, b) => a - b);
+        for (const mins of refreshOptions) {
+          const opt = document.createElement('option');
+          opt.value = String(mins);
+          opt.textContent = t(`每 ${mins} 分钟`, `Every ${mins} min`);
+          if (mins === s.weatherRefreshMinutes) opt.selected = true;
+          refreshSelect.appendChild(opt);
+        }
+
+        $('deviceNameLabel').textContent = t('自定义设备名（可选）', 'Custom Device Name (optional)');
+        $('deviceNameInput').placeholder = t('留空则使用本机名称', 'Leave blank for host name');
+        if (!isFieldDirty('customDeviceName') && document.activeElement !== $('deviceNameInput')) {
+          $('deviceNameInput').value = s.customDeviceName || '';
+        }
+        $('saveDeviceBtn').textContent = t('保存', 'Save');
+
+        $('itemsTitle').textContent = t('注入项目', 'Fields');
+        $('itemsHint').textContent = t('勾选即保存，下轮自动生效', 'Saved instantly for next turn');
+        const togglesRoot = $('togglesRoot');
+        togglesRoot.replaceChildren();
+
+        for (const group of TOGGLE_GROUPS) {
+          const wrapper = document.createElement('div');
+          wrapper.className = 'toggle-group';
+
+          const topRow = document.createElement('div');
+          topRow.className = 'row';
+          topRow.style.padding = '0';
+
+          const lbl = document.createElement('span');
+          lbl.textContent = t(group.zh, group.en);
+
+          const sw = document.createElement('label');
+          sw.className = 'switch';
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.checked = Boolean(s[group.key]);
+          input.addEventListener('change', () => {
+            const nextVal = input.checked;
+            if (!nextVal) bumpInvalidation(false);
+            savePatch({ [group.key]: nextVal }, nextVal && group.refetch ? group.refetch : 'none');
+          });
+          sw.appendChild(input);
+          topRow.append(lbl, sw);
+          wrapper.appendChild(topRow);
+
+          if (group.children && s[group.key]) {
+            const sub = document.createElement('div');
+            sub.className = 'sub-toggles';
+            for (const child of group.children) {
+              const chip = document.createElement('label');
+              chip.className = 'check-chip';
+              const cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.checked = Boolean(s[child.key]);
+              cb.addEventListener('change', () => {
+                if (!cb.checked) bumpInvalidation(false);
+                savePatch({ [child.key]: cb.checked }, 'none');
+              });
+              const span = document.createElement('span');
+              span.textContent = t(child.zh, child.en);
+              chip.append(cb, span);
+              sub.appendChild(chip);
+            }
+            wrapper.appendChild(sub);
+          }
+
+          togglesRoot.appendChild(wrapper);
+        }
+
+        $('previewTitle').textContent = t('模型可见预览', 'Model Preview');
+        $('resetBtn').textContent = t('恢复默认', 'Reset Defaults');
+        $('previewBox').textContent =
+          payload.preview || t('（当前关闭或未勾选任何项目，不会注入内容）', '(Disabled or no fields selected)');
+
+        const diagList = $('diagList');
+        diagList.replaceChildren();
+        const addDiag = (label, value) => {
+          if (!value) return;
+          const div = document.createElement('div');
+          div.className = 'diag-item';
+          const strong = document.createElement('strong');
+          strong.textContent = label + ' ';
+          div.append(strong, document.createTextNode(value));
+          diagList.appendChild(div);
+        };
+
+        if (payload.settingsError) {
+          addDiag(t('配置读取异常：', 'Settings error:'), payload.settingsError);
+        }
+        addDiag(
+          t('天气来源：', 'Weather source:'),
+          diag.weatherSource
+            ? diag.weatherSource +
+                (diag.weatherFallbackErrors && diag.weatherFallbackErrors.length
+                  ? ` (${t('前序失败：', 'fallbacks: ')}${diag.weatherFallbackErrors.join('; ')})`
+                  : '')
+            : t('暂无', 'none'),
+        );
+        if (fresh.weatherCapturedAt) {
+          addDiag(t('天气采集时间：', 'Weather captured:'), fresh.weatherCapturedAt);
+        }
+        if (fresh.systemCapturedAt) {
+          addDiag(t('本机采集时间：', 'Host captured:'), fresh.systemCapturedAt);
+        }
+        if (diag.weatherError) {
+          addDiag(t('天气错误：', 'Weather error:'), diag.weatherError);
+        }
+        if (diag.systemError) {
+          addDiag(t('本机采集错误：', 'Host error:'), diag.systemError);
+        }
+        if (payload.dataDir) {
+          addDiag(t('数据目录：', 'Data dir:'), payload.dataDir);
+        }
+
+        syncControlDisabledState();
+        reportSize();
+        return true;
+      }
+
+      function applyModelNotification(modelPayload) {
+        if (!isPlainObj(modelPayload)) return;
+        if (modelPayload.preview !== undefined && typeof modelPayload.preview !== 'string') return;
+        if (modelPayload.configEpoch !== undefined && !isValidConfigEpoch(modelPayload.configEpoch)) return;
+
+        const hasExplicitEpoch = modelPayload.configEpoch !== undefined;
+        const hasStamp = isSafeNonNegInt(modelPayload.configVersion);
+        const incomingEpoch = hasExplicitEpoch ? BigInt(modelPayload.configEpoch) : 1n;
+        const incomingVer = hasStamp ? modelPayload.configVersion : -1;
+        const hasNow = isValidTimestamp(modelPayload.nowMs);
+        const incomingNow = hasNow ? modelPayload.nowMs : -1;
+        const isCorruptAlert = modelPayload.ok === false;
+
+        // Legacy same-epoch reset fence (only active when server reset version without bumping epoch)
+        if (legacyResetEpoch !== null && incomingEpoch === legacyResetEpoch) {
+          if (!hasNow || incomingNow < legacyResetNowMs) {
+            return;
+          }
+        }
+
+        // Strictly older epoch is always stale (un-epoched corrupt alerts remain fail-closed)
+        if ((!isCorruptAlert || hasExplicitEpoch) && incomingEpoch < latestRenderedConfigEpoch) {
+          return;
+        }
+
+        if (!hasStamp) {
+          // Abnormal notification lacking version stamp: pause attach immediately and resync trusted state (R4-B04)
+          hostNotificationSeq++;
+          bumpInvalidation(true);
+          if (isCorruptAlert) inCorruptState = true;
+          if (isCorruptAlert || modelPayload.enabled === false) {
+            $('enabledToggle').checked = false;
+            $('enabledLabel').textContent = t('已关闭', 'Disabled');
+            $('heroSub').textContent = isCorruptAlert
+              ? t('配置文件异常，已暂停自动注入', 'Settings corrupt; injection paused')
+              : t('环境注入已关闭', 'Injection disabled');
+            $('previewBox').textContent = t('（当前关闭或未勾选任何项目，不会注入内容）', '(Disabled or no fields selected)');
+            syncControlDisabledState();
+            reportSize();
+          }
+          requestTrustedResync();
+          return;
+        }
+
+        // Primary ordering by monotonic (configEpoch, configVersion); wall-clock rollback never drops a higher stamp (R4-B04).
+        const stampCmp = compareConfigStamp(
+          incomingEpoch,
+          incomingVer,
+          latestRenderedConfigEpoch,
+          latestRenderedConfigVersion,
+        );
+        if (!isCorruptAlert) {
+          if (stampCmp < 0) return;
+          if (stampCmp === 0 && hasNow && incomingNow < latestRenderedNowMs) return;
+        }
+
+        hostNotificationSeq++;
+        if (legacyResetEpoch !== null && incomingEpoch > legacyResetEpoch) {
+          legacyResetEpoch = null;
+          legacyResetNowMs = -1;
+        }
+        if (stampCmp > 0 && (!inCorruptState || isCorruptAlert || modelPayload.enabled === false)) {
+          latestRenderedConfigEpoch = incomingEpoch;
+          latestRenderedConfigVersion = incomingVer;
+          latestRenderedNowMs = hasNow ? incomingNow : -1;
+        } else if (stampCmp === 0 && hasNow && incomingNow > latestRenderedNowMs) {
+          latestRenderedNowMs = incomingNow;
+        }
+        if (isCorruptAlert || modelPayload.enabled === false) {
+          bumpInvalidation(true);
+        }
+        if (isCorruptAlert) {
+          inCorruptState = true;
+        }
+
+        if (isCorruptAlert || modelPayload.enabled === false) {
+          if (currentPayload && isPlainObj(currentPayload.settings)) {
+            currentPayload = {
+              ...currentPayload,
+              ok: modelPayload.ok === true,
+              configEpoch: latestRenderedConfigEpoch <= BigInt(Number.MAX_SAFE_INTEGER)
+                ? Number(latestRenderedConfigEpoch)
+                : latestRenderedConfigEpoch.toString(),
+              configVersion: Math.max(0, latestRenderedConfigVersion),
+              preview: '',
+              settings: { ...currentPayload.settings, enabled: false },
+            };
+          }
+          $('enabledToggle').checked = false;
+          $('enabledLabel').textContent = t('已关闭', 'Disabled');
+          $('heroSub').textContent = isCorruptAlert
+            ? t('配置文件异常，已暂停自动注入', 'Settings corrupt; injection paused')
+            : t('环境注入已关闭', 'Injection disabled');
+          $('previewBox').textContent = t('（当前关闭或未勾选任何项目，不会注入内容）', '(Disabled or no fields selected)');
+          syncControlDisabledState();
+          reportSize();
+          return;
+        }
+
+        if (!supportsServerTools()) {
+          $('heroPlace').textContent = t('环境上下文（只读预览）', 'Environment Context (Read-only)');
+          $('heroSub').textContent = modelPayload.summaryLine || '';
+          $('previewBox').textContent = modelPayload.preview || t('（无可展示内容）', '(Empty preview)');
+          syncControlDisabledState();
+          reportSize();
+        }
+      }
+
+      $('cityInput').addEventListener('input', () => {
+        fieldEditGen.city++;
+      });
+      $('deviceNameInput').addEventListener('input', () => {
+        fieldEditGen.customDeviceName++;
+      });
+
+      $('enabledToggle').addEventListener('change', () => {
+        const val = $('enabledToggle').checked;
+        if (!val) {
+          // Immediately invalidate in-flight attach/refresh BEFORE queueing save (R4-B04)
+          bumpInvalidation(true);
+          $('enabledLabel').textContent = t('已关闭', 'Disabled');
+          $('heroSub').textContent = t('环境注入已关闭', 'Injection disabled');
+          $('previewBox').textContent = t('（当前关闭或未勾选任何项目，不会注入内容）', '(Disabled or no fields selected)');
+        }
+        savePatch({ enabled: val }, val ? 'all' : 'none');
+      });
+
+      $('intervalSelect').addEventListener('change', () => {
+        const mins = Number($('intervalSelect').value);
+        if (Number.isInteger(mins)) savePatch({ minIntervalMinutes: mins }, 'none');
+      });
+
+      const commitCity = () => {
+        const city = $('cityInput').value.trim();
+        if (!city) {
+          setToast(t('请输入城市名', 'Please enter a city'), 'warn');
+          return;
+        }
+        savePatch({ city }, 'weather', t('城市已保存并刷新天气', 'City saved & refreshed'), 'city');
+      };
+      $('saveCityBtn').addEventListener('click', commitCity);
+      $('cityInput').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') commitCity();
+      });
+
+      $('langSelect').addEventListener('change', () => {
+        savePatch({ language: $('langSelect').value }, 'weather');
+      });
+
+      $('providerSelect').addEventListener('change', () => {
+        savePatch({ weatherProvider: $('providerSelect').value }, 'weather');
+      });
+
+      $('refreshSelect').addEventListener('change', () => {
+        const mins = Number($('refreshSelect').value);
+        if (Number.isInteger(mins)) savePatch({ weatherRefreshMinutes: mins }, 'none');
+      });
+
+      const commitDeviceName = () => {
+        savePatch({ customDeviceName: $('deviceNameInput').value.trim() }, 'none', undefined, 'customDeviceName');
+      };
+      $('saveDeviceBtn').addEventListener('click', commitDeviceName);
+      $('deviceNameInput').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') commitDeviceName();
+      });
+
+      $('refreshBtn').addEventListener('click', () => {
+        enqueueAction(async () => {
+          const reqInvalidationEpoch = invalidationEpoch;
+          setToast(t('正在刷新天气与本机状态…', 'Refreshing weather and host sensors…'), '');
+          try {
+            const res = await callServerTool('env_app_refresh', {});
+            if (res && res.structuredContent) {
+              const accepted = renderAppPayload(res.structuredContent, {
+                startedInvalidationEpoch: reqInvalidationEpoch,
+              });
+              if (accepted) {
+                const feedback = describeRefreshOutcome(
+                  res.structuredContent.refreshOutcome,
+                  t('刷新完成', 'Refreshed'),
+                );
+                setToast(feedback.text, feedback.level);
+              }
+            }
+          } catch (err) {
+            setToast(t('刷新失败：', 'Refresh failed: ') + err.message, 'err');
+          }
+        });
+      });
+
+      $('resetBtn').addEventListener('click', () => {
+        const capturedCityGen = fieldEditGen.city;
+        const capturedDevGen = fieldEditGen.customDeviceName;
+        enqueueAction(async () => {
+          const reqNotifSeq = hostNotificationSeq;
+          setToast(t('正在恢复默认设置…', 'Resetting defaults…'), '');
+          try {
+            const res = await callServerTool('env_app_reset_settings', {});
+            if (res && res.structuredContent) {
+              if (fieldEditGen.city === capturedCityGen) fieldSavedGen.city = capturedCityGen;
+              if (fieldEditGen.customDeviceName === capturedDevGen) fieldSavedGen.customDeviceName = capturedDevGen;
+              const accepted = renderAppPayload(res.structuredContent, {
+                fromExplicitReset: true,
+                startedNotifSeq: reqNotifSeq,
+              });
+              if (accepted) {
+                const feedback = describeRefreshOutcome(
+                  res.structuredContent.refreshOutcome,
+                  t('已恢复默认设置', 'Defaults restored'),
+                );
+                setToast(feedback.text, feedback.level);
+              }
+            }
+          } catch (err) {
+            setToast(t('重置失败：', 'Reset failed: ') + err.message, 'err');
+          }
+        });
+      });
+
+      // Strict attach flow (R-B06, R4-B04, R4-W05): validates preview type BEFORE mutating state,
+      // rejects any response invalidated by local disable or host corrupt/disable/reset events,
+      // and sends an automatic clear if invalidation occurs while ui/update-model-context is in flight.
+      $('attachBtn').addEventListener('click', () => {
+        if (!supportsTextModelContext()) return;
+        const reqInvalidationEpoch = invalidationEpoch;
+        const reqAttachEpoch = attachInvalidationEpoch;
+        enqueueAction(async () => {
+          try {
+            if (reqInvalidationEpoch !== invalidationEpoch || reqAttachEpoch !== attachInvalidationEpoch) {
+              setToast(t('状态已变更或已关闭，未附加', 'State changed or disabled; attach aborted'), 'warn');
+              return;
+            }
+            if (!supportsServerTools()) {
+              setToast(t('无法确认最新环境状态，已取消附加', 'Cannot verify fresh snapshot; attach aborted'), 'warn');
+              return;
+            }
+            const freshRes = await callServerTool('env_app_get_state', { ensureFresh: true });
+            const sc = freshRes && freshRes.structuredContent;
+            if (!isPlainObj(sc) || !isPlainObj(sc.settings) || typeof sc.preview !== 'string') {
+              setToast(t('未获取到有效快照，已取消附加', 'No valid snapshot returned; attach aborted'), 'warn');
+              return;
+            }
+            const accepted = renderAppPayload(sc, { startedInvalidationEpoch: reqInvalidationEpoch });
+            if (
+              !accepted ||
+              reqInvalidationEpoch !== invalidationEpoch ||
+              reqAttachEpoch !== attachInvalidationEpoch ||
+              !isValidAttachableAppPayload(sc)
+            ) {
+              setToast(t('状态已变更或已关闭，未附加', 'State changed or disabled; attach aborted'), 'warn');
+              return;
+            }
+            await sendRpc('ui/update-model-context', {
+              content: [
+                {
+                  type: 'text',
+                  text: sc.preview,
+                  _meta: {
+                    'com.google.antigravity/ui': {
+                      label: t('🌤️ 环境上下文', '🌤️ Environment Context'),
+                    },
+                  },
+                },
+              ],
+            });
+            // Re-verify invalidation AFTER attach ack; automatically clear if disabled mid-flight (R4-B04)
+            if (
+              reqInvalidationEpoch !== invalidationEpoch ||
+              reqAttachEpoch !== attachInvalidationEpoch ||
+              inCorruptState ||
+              !(currentPayload && currentPayload.settings && currentPayload.settings.enabled === true)
+            ) {
+              try {
+                await sendRpc('ui/update-model-context', { content: [] });
+              } catch {
+                // best-effort clear on race
+              }
+              hasAttachedContext = false;
+              $('clearAttachBtn').classList.add('hidden');
+              setToast(t('状态已变更或已关闭，已自动清除附加内容', 'State changed or disabled; cleared attachment'), 'warn');
+              return;
+            }
+            hasAttachedContext = true;
+            $('clearAttachBtn').classList.remove('hidden');
+            setToast(t('已附加最新快照到下一条消息', 'Attached latest snapshot to next message'), '');
+          } catch (err) {
+            setToast(t('附加失败：', 'Attach failed: ') + err.message, 'err');
+          }
+        });
+      });
+
+      $('clearAttachBtn').addEventListener('click', () => {
+        if (!supportsTextModelContext()) return;
+        enqueueAction(async () => {
+          try {
+            await sendRpc('ui/update-model-context', { content: [] });
+            hasAttachedContext = false;
+            $('clearAttachBtn').classList.add('hidden');
+            setToast(t('已清除附加内容', 'Cleared attachment'), '');
+          } catch (err) {
+            setToast(t('清除失败：', 'Clear failed: ') + err.message, 'err');
+          }
+        });
+      });
+
+      // SEP-1865 postMessage bridge
+      window.addEventListener('message', (event) => {
+        if (event.source !== window.parent) return;
+        if (trustedHostOrigin && trustedHostOrigin !== 'null' && event.origin !== trustedHostOrigin) {
+          return;
+        }
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+        if (Object.prototype.hasOwnProperty.call(msg, 'id') && !msg.method) {
+          const waiter = pendingRpc.get(msg.id);
+          if (!waiter) return;
+          pendingRpc.delete(msg.id);
+          clearTimeout(waiter.timer);
+          if (!trustedHostOrigin && typeof event.origin === 'string') {
+            trustedHostOrigin = event.origin;
+          }
+          if (msg.error) {
+            waiter.reject(new Error((msg.error && msg.error.message) || 'RPC error'));
+          } else {
+            waiter.resolve(msg.result);
+          }
+          return;
+        }
+
+        if (msg.method === 'ping' && Object.prototype.hasOwnProperty.call(msg, 'id')) {
+          const targetOrigin = trustedHostOrigin && trustedHostOrigin !== 'null' ? trustedHostOrigin : '*';
+          window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, targetOrigin);
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/host-context-changed') {
+          applyTheme(msg.params);
+        } else if (msg.method === 'ui/notifications/tool-result') {
+          const sc = msg.params && msg.params.structuredContent;
+          if (!isPlainObj(sc)) return;
+          if (sc.settings && sc.supportedOptions) {
+            const accepted = renderAppPayload(sc, {});
+            if (accepted) hostNotificationSeq++;
+          } else {
+            applyModelNotification(sc);
+          }
+        }
+      });
+
+      async function boot() {
+        try {
+          const initResult = await sendRpc('ui/initialize', {
+            protocolVersion: PROTOCOL_VERSION,
+            appInfo: { name: 'environment-context', version: '1.0.0' },
+            appCapabilities: {},
+          });
+          if (!initResult || typeof initResult !== 'object') {
+            throw new Error('Invalid ui/initialize response');
+          }
+          hostCapabilities = (initResult.hostCapabilities && typeof initResult.hostCapabilities === 'object')
+            ? initResult.hostCapabilities
+            : {};
+          applyTheme(initResult.hostContext);
+          sendNotification('ui/notifications/initialized', {});
+
+          if (!supportsServerTools()) {
+            $('heroSub').textContent = t('当前视图不支持交互保存（只读模式）', 'Read-only preview (host lacks serverTools)');
+            syncControlDisabledState();
+            reportSize();
+            return;
+          }
+
+          const reqInvalidationEpoch = invalidationEpoch;
+          const stateRes = await callServerTool('env_app_get_state', { ensureFresh: true });
+          if (stateRes && stateRes.structuredContent) {
+            renderAppPayload(stateRes.structuredContent, { startedInvalidationEpoch: reqInvalidationEpoch });
+          }
+        } catch (err) {
+          $('heroSub').textContent = 'Init error: ' + err.message;
+          setToast(err.message, 'err');
+          syncControlDisabledState();
+          reportSize();
+        }
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
