@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "console": {
+      "command": "python",
+      "args": ["${PLUGIN_ROOT}/console_app/run_app_mcp.py"],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

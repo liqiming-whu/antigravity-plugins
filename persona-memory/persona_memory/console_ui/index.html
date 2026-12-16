@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>本地多角色记忆控制台 · Persona Memory</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>Persona Memory 控制台</h1>
+          <p class="subtitle">仅本机回环 · 严格离线零外发 · 角色物理隔离</p>
+        </div>
+      </div>
+
+      <div class="profile-bar">
+        <label class="sr-only" for="profileSelect">切换角色</label>
+        <div id="profilePills" class="profile-pills" role="tablist" aria-label="角色列表"></div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnNewMemory" class="btn btn-primary" type="button">+ 新建记忆</button>
+        <button id="btnRefresh" class="btn btn-ghost" type="button">刷新</button>
+        <button id="btnTheme" class="btn btn-ghost" type="button">浅色</button>
+      </div>
+    </header>
+
+    <section class="stats-strip" id="statsStrip" aria-label="当前角色状态">
+      <div class="stat-card">
+        <span class="stat-label">活跃记忆</span>
+        <strong id="statActive">-</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">开场锚点 (boot)</span>
+        <strong id="statBoot">-</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">本地向量覆盖</span>
+        <strong id="statEmbedded">-</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">待审核快照</span>
+        <strong id="statReviews">-</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">存储与隔离</span>
+        <strong id="statHealth">-</strong>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="功能分区">
+      <button class="tab-btn active" data-tab="memories" type="button">记忆库</button>
+      <button class="tab-btn" data-tab="graph" type="button">星图视图</button>
+      <button class="tab-btn" data-tab="reviews" type="button">待审核快照 <span id="badgeReviews" class="pill-badge hidden">0</span></button>
+      <button class="tab-btn" data-tab="conflicts" type="button">冲突与体检</button>
+      <button class="tab-btn" data-tab="backups" type="button">备份与恢复</button>
+    </nav>
+
+    <main class="workspace">
+      <div class="main-pane">
+        <!-- Tab 1: Memories -->
+        <section id="tab-memories" class="tab-panel active">
+          <div class="toolbar">
+            <form id="searchForm" class="search-form">
+              <input id="searchInput" type="search" placeholder="输入自然语言或关键词检索当前角色记忆…" autocomplete="off" />
+              <select id="searchMode" aria-label="检索模式">
+                <option value="hybrid">混合检索</option>
+                <option value="semantic">纯语义</option>
+                <option value="keyword">纯关键词</option>
+              </select>
+              <button class="btn btn-primary" type="submit">搜索</button>
+              <button id="btnClearSearch" class="btn btn-ghost hidden" type="button">清空</button>
+            </form>
+            <div class="filters">
+              <select id="filterWorld" aria-label="按分区筛选">
+                <option value="">全部分区 (world)</option>
+              </select>
+              <select id="filterKind" aria-label="按类型筛选">
+                <option value="">全部类型 (kind)</option>
+                <option value="relationship">relationship · 关系</option>
+                <option value="preference">preference · 偏好</option>
+                <option value="episode">episode · 经历</option>
+                <option value="commitment">commitment · 约定</option>
+                <option value="creative">creative · 创作</option>
+                <option value="reflection">reflection · 感悟</option>
+                <option value="private">private · 私密</option>
+              </select>
+              <label class="checkbox-label">
+                <input id="filterArchived" type="checkbox" />
+                <span>含已归档</span>
+              </label>
+            </div>
+          </div>
+          <div id="searchBanner" class="banner hidden"></div>
+          <div id="memoryList" class="memory-list"></div>
+        </section>
+
+        <!-- Tab 2: Graph -->
+        <section id="tab-graph" class="tab-panel">
+          <div class="toolbar">
+            <div class="graph-legend">
+              <span class="legend-item"><i class="dot dot-daily"></i>daily</span>
+              <span class="legend-item"><i class="dot dot-novel"></i>novel:*</span>
+              <span class="legend-item"><i class="dot dot-work"></i>work</span>
+              <span class="legend-item"><i class="dot dot-boot"></i>boot 锚点</span>
+            </div>
+            <div class="filters">
+              <label class="checkbox-label">
+                <input id="graphArchived" type="checkbox" />
+                <span>显示归档节点</span>
+              </label>
+              <button id="btnResetGraph" class="btn btn-ghost" type="button">重置视图</button>
+            </div>
+          </div>
+          <div class="graph-stage">
+            <canvas id="graphCanvas"></canvas>
+            <div id="graphEmpty" class="empty-state hidden">当前角色暂无可展示的记忆节点。</div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Reviews -->
+        <section id="tab-reviews" class="tab-panel">
+          <div class="panel-header">
+            <div>
+              <h2>待人工审核快照</h2>
+              <p class="muted">提交批准或回滚均自动校验 revision 版本号，防止覆盖并发会话修改。</p>
+            </div>
+            <button id="btnReloadReviews" class="btn btn-ghost" type="button">重新检查</button>
+          </div>
+          <div id="reviewList" class="card-stack"></div>
+        </section>
+
+        <!-- Tab 4: Conflicts & Hygiene -->
+        <section id="tab-conflicts" class="tab-panel">
+          <div class="panel-header">
+            <div>
+              <h2>本地记忆冲突检查与向量体检</h2>
+              <p class="muted">纯本地 CPU 计算余弦相似度、标题/别名重叠与同主题偏好极性反转，零数据外发。</p>
+            </div>
+            <div class="filters">
+              <label class="inline-field">
+                <span>相似度阈值</span>
+                <input id="conflictThreshold" type="number" min="0.60" max="0.98" step="0.02" value="0.82" />
+              </label>
+              <button id="btnRunConflictScan" class="btn btn-primary" type="button">开始扫描</button>
+              <button id="btnReindex" class="btn btn-ghost" type="button">重建缺失向量</button>
+            </div>
+          </div>
+          <div id="hygieneSummary" class="hygiene-box hidden"></div>
+          <div id="conflictList" class="card-stack"></div>
+        </section>
+
+        <!-- Tab 5: Backups -->
+        <section id="tab-backups" class="tab-panel">
+          <div class="panel-header">
+            <div>
+              <h2>在线备份与安全恢复</h2>
+              <p class="muted">使用 SQLite Online Backup API 原子落盘；恢复前会自动生成 pre-restore 保险备份。</p>
+            </div>
+            <button id="btnCreateBackup" class="btn btn-primary" type="button">立即备份当前角色库</button>
+          </div>
+          <div id="backupList" class="card-stack"></div>
+        </section>
+      </div>
+
+      <!-- Right Detail / Edit Drawer -->
+      <aside id="detailDrawer" class="detail-drawer hidden" aria-label="记忆详情">
+        <div class="drawer-header">
+          <div>
+            <span id="detailIdBadge" class="tag-chip">#-</span>
+            <h2 id="detailTitle">选择一条记忆</h2>
+          </div>
+          <button id="btnCloseDrawer" class="btn btn-ghost btn-sm" type="button">关闭</button>
+        </div>
+        <div id="detailMetaRow" class="meta-chips"></div>
+
+        <form id="editMemoryForm" class="edit-form">
+          <label>
+            <span>标题 (name)</span>
+            <input id="editName" type="text" required />
+          </label>
+          <div class="grid-2">
+            <label>
+              <span>分区 (world)</span>
+              <input id="editWorld" type="text" required />
+            </label>
+            <label>
+              <span>类型 (kind)</span>
+              <select id="editKind">
+                <option value="relationship">relationship</option>
+                <option value="preference">preference</option>
+                <option value="episode">episode</option>
+                <option value="commitment">commitment</option>
+                <option value="creative">creative</option>
+                <option value="reflection">reflection</option>
+                <option value="private">private</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>
+              <span>重要度</span>
+              <select id="editImportance">
+                <option value="high">high</option>
+                <option value="medium">medium</option>
+                <option value="low">low</option>
+              </select>
+            </label>
+            <label>
+              <span>可信度</span>
+              <select id="editConfidence">
+                <option value="confirmed">confirmed</option>
+                <option value="inferred">inferred</option>
+                <option value="tentative">tentative</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="checkbox-label">
+              <input id="editBoot" type="checkbox" />
+              <span>开场常驻 (boot)</span>
+            </label>
+            <label class="checkbox-label">
+              <input id="editArchived" type="checkbox" />
+              <span>已归档 (archived)</span>
+            </label>
+          </div>
+          <label>
+            <span>触发提示 (when_to_read)</span>
+            <textarea id="editCue" rows="2"></textarea>
+          </label>
+          <label>
+            <span>记忆正文 (content)</span>
+            <textarea id="editContent" rows="7" required></textarea>
+          </label>
+          <div class="drawer-actions">
+            <button class="btn btn-primary" type="submit">保存修订</button>
+          </div>
+        </form>
+
+        <div class="relations-section">
+          <h3>本地语义近邻 &amp; 共读关联</h3>
+          <div id="detailRelations" class="relation-chips"></div>
+        </div>
+
+        <div class="danger-zone">
+          <h3>彻底遗忘 (Hard Purge)</h3>
+          <p class="muted">将从主库永久删除正文、别名、向量、快照与全部相关审计日志。输入完整标题确认：</p>
+          <div class="purge-row">
+            <input id="purgeConfirmInput" type="text" placeholder="输入当前记忆完整标题以解锁" autocomplete="off" />
+            <button id="btnPurgeMemory" class="btn btn-danger" type="button">彻底清除</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Create Memory Modal -->
+  <dialog id="createDialog" class="modal">
+    <form id="createMemoryForm" class="modal-form">
+      <div class="modal-header">
+        <h2>新建记忆条目</h2>
+        <button id="btnCloseCreate" class="btn btn-ghost btn-sm" type="button">取消</button>
+      </div>
+      <label>
+        <span>记忆标题 *</span>
+        <input id="newName" type="text" required placeholder="简明清晰的标题" />
+      </label>
+      <div class="grid-2">
+        <label>
+          <span>分区 (world)</span>
+          <input id="newWorld" type="text" value="daily" required />
+        </label>
+        <label>
+          <span>类型 (kind)</span>
+          <select id="newKind">
+            <option value="episode">episode · 经历</option>
+            <option value="relationship">relationship · 关系</option>
+            <option value="preference">preference · 偏好</option>
+            <option value="commitment">commitment · 约定</option>
+            <option value="creative">creative · 创作</option>
+            <option value="reflection">reflection · 感悟</option>
+            <option value="private">private · 私密</option>
+          </select>
+        </label>
+      </div>
+      <div class="grid-2">
+        <label>
+          <span>重要度</span>
+          <select id="newImportance">
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="low">low</option>
+          </select>
+        </label>
+        <label>
+          <span>可信度</span>
+          <select id="newConfidence">
+            <option value="confirmed">confirmed</option>
+            <option value="inferred">inferred</option>
+            <option value="tentative">tentative</option>
+          </select>
+        </label>
+      </div>
+      <label>
+        <span>触发提示 (when_to_read)</span>
+        <input id="newCue" type="text" placeholder="什么情境下应该唤起这条记忆？留空自动生成" />
+      </label>
+      <div class="grid-2">
+        <label>
+          <span>标签（逗号分隔）</span>
+          <input id="newTags" type="text" placeholder="例如：习惯, 生活" />
+        </label>
+        <label>
+          <span>别名（逗号分隔）</span>
+          <input id="newAliases" type="text" placeholder="可选检索别名" />
+        </label>
+      </div>
+      <label class="checkbox-label">
+        <input id="newBoot" type="checkbox" />
+        <span>标记为开场常驻锚点 (boot)</span>
+      </label>
+      <label>
+        <span>记忆正文 *</span>
+        <textarea id="newContent" rows="6" required placeholder="第一人称自然叙述需要记住的内容…"></textarea>
+      </label>
+      <div class="modal-footer">
+        <button class="btn btn-primary" type="submit">写入记忆库</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

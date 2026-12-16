@@ -1,0 +1,805 @@
+"""Comprehensive tests for Persona Memory Bridge (privacy, ONNX, dedup, isolation, WAL, MCP E2E)."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+if str(PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PACKAGE_ROOT))
+
+from persona_memory.bridge import PersonaMemoryBridge
+from persona_memory.config import ProfileConfig, default_horon_root, default_models_root, save_profile_to_registry, validate_profile_id
+from persona_memory.horon_guard import OfflinePolicyError, activate_local_policy, install_horon_guard
+
+
+def _forbid_network(*args, **kwargs):
+    raise AssertionError(f"FORBIDDEN OUTBOUND NETWORK CALL DETECTED: args={args!r} kwargs={kwargs!r}")
+
+
+class PersonaMemoryTestSuite(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="pm_test_")
+        self.home = Path(self._tmp.name)
+        self.horon_root = default_horon_root()
+        self.models_root = default_models_root()
+        install_horon_guard(self.horon_root)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _make_profile(self, pid: str, *, mode: str = "offline") -> ProfileConfig:
+        p = ProfileConfig(
+            profile_id=pid,
+            display_name=f"Test {pid}",
+            host="antigravity",
+            mode=mode,
+            embedding_provider="none" if mode == "offline" else "qwen3",
+            embedding_model_id="" if mode == "offline" else "local:qwen3-embedding-0.6b-int8",
+            embedding_dimensions=None if mode == "offline" else 1024,
+            model_subdir="qwen3-embedding-0.6b-onnx",
+            model_filename="model_int8.onnx",
+            memory_home=self.home,
+            models_root=self.models_root,
+            horon_root=self.horon_root,
+        )
+        save_profile_to_registry(p)
+        return p
+
+    # 1. Zero Outbound Network Invariant
+    def test_zero_outbound_network_in_offline_and_local_onnx(self) -> None:
+        os.environ["HORON_REMOTE_KEY"] = "fake-remote-key"
+        os.environ["HORON_EMBEDDING_API_KEY"] = "fake-or-key"
+        os.environ["OPENROUTER_API_KEY"] = "fake-legacy-key"
+        install_horon_guard(self.horon_root)
+        self.assertNotIn("HORON_REMOTE_KEY", os.environ)
+        self.assertNotIn("HORON_EMBEDDING_API_KEY", os.environ)
+        self.assertNotIn("OPENROUTER_API_KEY", os.environ)
+
+        with mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network):
+            # Offline mode must never send HTTP even when setting/revising when_to_read
+            p_off = self._make_profile("net_off", mode="offline")
+            b_off = PersonaMemoryBridge(p_off)
+            b_off.ensure_initialized()
+
+            r1 = b_off.memory_remember(
+                "antigravity:net_off:s1",
+                name="私密测试节点",
+                content="这段文本绝不允许离开本机",
+                when_to_read="测试离线模式下带书腰创建是否触发外发",
+                kind="private",
+                boot=True,
+            )
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1["embedded"])
+
+            r2 = b_off.memory_revise(
+                "antigravity:net_off:s1",
+                id_or_name=r1["id"],
+                expected_revision=1,
+                new_when_to_read="更新后的离线书腰文本",
+            )
+            self.assertTrue(r2["ok"])
+
+            with self.assertRaises(OfflinePolicyError):
+                b_off.memory_search("antigravity:net_off:s1", query="测试", mode="semantic")
+
+            # Direct Horon llm calls must raise OfflinePolicyError
+            import backend.llm as horon_llm
+
+            with activate_local_policy(p_off, None):
+                with self.assertRaises(OfflinePolicyError):
+                    horon_llm._post_json("https://openrouter.ai/api/v1/embeddings", {"x": 1}, "", 5)
+                with self.assertRaises(OfflinePolicyError):
+                    horon_llm.ask_jev("state", {}, 5)
+                with self.assertRaises(OfflinePolicyError):
+                    horon_llm.complete_text("hi", kind="test")
+
+            # Local-ONNX mode must also have 0 outbound HTTP calls!
+            p_onnx = self._make_profile("net_onnx", mode="local-onnx")
+            b_onnx = PersonaMemoryBridge(p_onnx)
+            if b_onnx.semantic_enabled:
+                b_onnx.ensure_initialized()
+                ro = b_onnx.memory_remember(
+                    "antigravity:net_onnx:s1",
+                    name="本地向量零外发测试",
+                    content="只在本机 CPU ONNX 计算向量",
+                    when_to_read="验证本机 Qwen3 ONNX 嵌入不会发起任何联网请求",
+                )
+                self.assertTrue(ro["ok"])
+                self.assertTrue(ro["embedded"])
+                so = b_onnx.memory_search("antigravity:net_onnx:s1", query="本地 CPU 向量", mode="semantic")
+                self.assertTrue(so["ok"])
+                self.assertEqual(so["results"][0]["id"], ro["id"])
+
+    # 2. Real Qwen3-Embedding-0.6B Semantic Recall, Tech Demotion & Session Dedup
+    def test_qwen3_onnx_semantic_recall_tech_demotion_and_session_dedup(self) -> None:
+        profile = self._make_profile("semantic_eval", mode="local-onnx")
+        bridge = PersonaMemoryBridge(profile)
+        if not bridge.semantic_enabled:
+            self.skipTest("Qwen3-Embedding-0.6B ONNX model not downloaded")
+
+        bridge.ensure_initialized()
+        sid = "antigravity:semantic_eval:sess1"
+
+        m_pain = bridge.memory_remember(
+            sid,
+            name="痛经与暖水袋约定",
+            content="每次经期小肚子凉的时候，喜欢喝热红糖水、裹着毛毯被揉揉肚子。",
+            when_to_read="当对方提到小肚子凉、痛经、经期不舒服、想喝热饮或需要照顾陪伴时打开",
+            kind="relationship",
+            world="daily",
+            importance="high",
+            tags=["生活关怀"],
+        )
+        m_novel = bridge.memory_remember(
+            sid,
+            name="钟楼第二章伏笔",
+            content="主角在钟楼顶层捡到的旧怀表其实停在十年前大停电的那一分钟。",
+            when_to_read="当讨论我们合写的都市奇幻小说第二章伏笔、钟楼设定或旧怀表线索时打开",
+            kind="creative",
+            world="novel:clocktower",
+            importance="high",
+            tags=["小说设定"],
+        )
+        m_style = bridge.memory_remember(
+            sid,
+            name="日常聊天与行文风格偏好",
+            content="平时聊天和写作都喜欢自然松弛的口吻，不喜欢翻译腔和端着的公文套话。",
+            when_to_read="当需要确认平时聊天习惯、写作风格偏好、节奏要求或避开翻译腔时打开",
+            kind="preference",
+            world="daily",
+            importance="high",
+            boot=True,
+        )
+        m_tech = bridge.memory_remember(
+            sid,
+            name="MCP 与 Python 报错排查",
+            content="调试 Antigravity MCP server 和 Python SQLite WAL 报错时先看 stderr 和配置接口。",
+            when_to_read="当需要排查 Antigravity MCP server 配置、Python 环境报错或 SQLite 调试时打开",
+            kind="episode",
+            world="work",
+            importance="medium",
+        )
+
+        # Implicit semantic recall without exact keyword match
+        res1 = bridge.memory_search(sid, query="怀表停住的时间和那座塔楼的线索", mode="semantic", limit=3)
+        self.assertEqual(res1["results"][0]["id"], m_novel["id"])
+
+        # World filter isolates novel vs daily
+        res_daily = bridge.memory_search(sid, query="怀表停住的时间", mode="hybrid", world="daily", limit=5)
+        self.assertTrue(all(r["meta"]["world"] == "daily" for r in res_daily["results"]))
+
+        # Tech demotion: non-tech query pushes daily style above work/tech
+        res_style = bridge.memory_search(sid, query="平时习惯和喜欢的表达方式", mode="hybrid", limit=4)
+        self.assertEqual(res_style["results"][0]["id"], m_style["id"])
+
+        # Tech query does NOT bury tech note
+        res_tech = bridge.memory_search(sid, query="MCP Python 报错排查", mode="hybrid", limit=4)
+        self.assertEqual(res_tech["results"][0]["id"], m_tech["id"])
+
+        # Deep-drawer medium-importance non-boot memory MUST outrank high-importance boot anchors
+        m_drawer = bridge.memory_remember(
+            sid,
+            name="生平科研课题与测序管线经历",
+            content="曾花了四年时间写分析流水线，专门处理不同质量的基因测序样本数据。",
+            when_to_read="聊起早年读博研究课题、生信分析经历或测序数据处理时打开",
+            kind="episode",
+            world="daily",
+            importance="medium",
+            boot=False,
+        )
+        m_boot_other = bridge.memory_remember(
+            sid,
+            name="核心关系与日常称呼锚点",
+            content="记录彼此常驻的日常相处默契、生活陪伴与基本称呼约定。",
+            when_to_read="每次开场确认核心关系和日常陪伴定位时打开",
+            kind="relationship",
+            world="daily",
+            importance="high",
+            boot=True,
+        )
+        res_drawer = bridge.memory_search(
+            sid, query="耗时四年写代码处理不同质量测序数据", mode="hybrid", limit=5
+        )
+        self.assertEqual(res_drawer["results"][0]["id"], m_drawer["id"])
+        self.assertNotEqual(res_drawer["results"][0]["id"], m_boot_other["id"])
+
+        # Daily emotional/reflection memory casually mentioning coding/bug-fixing MUST NOT be penalized
+        m_comfort = bridge.memory_remember(
+            sid,
+            name="群里分享自制工具遇冷时的安抚心得",
+            content="他熬夜写代码做开源小工具、调试修复完问题发到群里却没人搭理时，其实心里会有点失落，别只讲道理，直接夸细节陪他聊聊就能哄好。",
+            when_to_read="当他在群里分享自己折腾的新东西没人回应、有点落寞需要哄他陪伴时打开",
+            kind="reflection",
+            world="daily",
+            importance="medium",
+            boot=False,
+        )
+        m_misplaced_log = bridge.memory_remember(
+            sid,
+            name="接口配置与 Python 报错排查笔记",
+            content="调试环境变量和命令行脚本报错时，先检查依赖配置与 SQLite WAL 接口状态。",
+            when_to_read="排查命令行配置、Python 依赖和接口报错时打开",
+            kind="episode",
+            world="daily",
+            importance="medium",
+            boot=False,
+        )
+        res_comfort = bridge.memory_search(
+            sid,
+            query="他在群里发自己折腾的新玩意没人搭理的时候怎么哄他",
+            mode="hybrid",
+            limit=5,
+        )
+        self.assertEqual(res_comfort["results"][0]["id"], m_comfort["id"])
+        top_hit = res_comfort["results"][0]
+        self.assertIsNotNone(top_hit["semantic_similarity"])
+        self.assertGreaterEqual(top_hit["score"], top_hit["semantic_similarity"] - 0.001)
+
+        # Misplaced troubleshooting log in daily/episode still receives gentle -0.10 demotion on non-tech query
+        res_misplaced = bridge.memory_search(
+            sid, query="平时相处里怎么哄人开心", mode="semantic", limit=10
+        )
+        misplaced_row = next(
+            (r for r in res_misplaced["results"] if r["id"] == m_misplaced_log["id"]),
+            None,
+        )
+        if misplaced_row is not None and misplaced_row["semantic_similarity"] is not None:
+            self.assertAlmostEqual(
+                misplaced_row["score"],
+                round(misplaced_row["semantic_similarity"] - 0.10, 4),
+                places=3,
+            )
+
+        # Session exclude_seen + fallback (tested in a fresh conversation `sid2`)
+        sid2 = "antigravity:semantic_eval:sess2"
+        bridge.memory_read(sid2, ids_or_names=[m_pain["id"]])
+        res_unseen = bridge.memory_search(
+            sid2, query="小肚子不太舒服", mode="semantic", limit=2, exclude_seen=True
+        )
+        self.assertNotEqual(res_unseen["results"][0]["id"], m_pain["id"])
+        self.assertFalse(res_unseen["dedup_fallback_used"])
+
+        # Mark all seen in sid2 -> fallback activates so search never returns empty
+        bridge.memory_read(
+            sid2,
+            ids_or_names=[
+                m_novel["id"],
+                m_style["id"],
+                m_tech["id"],
+                m_drawer["id"],
+                m_boot_other["id"],
+                m_comfort["id"],
+                m_misplaced_log["id"],
+            ],
+        )
+        res_fb = bridge.memory_search(
+            sid2, query="小肚子不太舒服", mode="semantic", limit=2, exclude_seen=True
+        )
+        self.assertTrue(res_fb["dedup_fallback_used"])
+        self.assertGreater(len(res_fb["results"]), 0)
+
+    # 3. 3-Tier Deduplication & Idempotency
+    def test_three_tier_deduplication_and_idempotency(self) -> None:
+        profile = self._make_profile("dedup_test", mode="offline")
+        bridge = PersonaMemoryBridge(profile)
+        bridge.ensure_initialized()
+        sid = "antigravity:dedup_test:s1"
+
+        a = bridge.memory_remember(
+            sid,
+            name="周末去江边看日落",
+            content="约定好这周六傍晚去江边散步看日落，顺路买两杯热奶茶。",
+            when_to_read="聊到周末安排或江边散步约定时打开",
+            kind="commitment",
+            idempotency_key="req-sunset-001",
+        )
+        self.assertEqual(a["action"], "created")
+
+        # Tier 0: same idempotency_key -> idempotent_hit
+        b = bridge.memory_remember(
+            sid,
+            name="周末去江边看日落",
+            content="约定好这周六傍晚去江边散步看日落，顺路买两杯热奶茶。",
+            when_to_read="聊到周末安排或江边散步约定时打开",
+            kind="commitment",
+            idempotency_key="req-sunset-001",
+        )
+        self.assertEqual(b["action"], "idempotent_hit")
+        self.assertEqual(b["id"], a["id"])
+
+        # Tier 1: exact same hash -> dedup_exact
+        c = bridge.memory_remember(
+            sid,
+            name="周末去江边看日落",
+            content="约定好这周六傍晚去江边散步看日落，顺路买两杯热奶茶。",
+            when_to_read="换一句书腰",
+            kind="commitment",
+        )
+        self.assertEqual(c["action"], "dedup_exact")
+        self.assertEqual(c["id"], a["id"])
+
+        # Tier 2: near-duplicate text in same world -> duplicate_suspected
+        d = bridge.memory_remember(
+            sid,
+            name="周末去江边看日落呀",
+            content="约定好这周六傍晚去江边散步看日落，顺路买两杯热奶茶！",
+            when_to_read="聊到周末江边安排时打开",
+            kind="commitment",
+        )
+        self.assertEqual(d["action"], "duplicate_suspected")
+        self.assertTrue(any(cand["id"] == a["id"] for cand in d["candidates"]))
+
+        # force=True bypasses similarity suspicion when genuinely distinct
+        e = bridge.memory_remember(
+            sid,
+            name="下周末再去江边看日落",
+            content="约定好这周六傍晚去江边散步看日落，顺路买两杯热奶茶！",
+            when_to_read="聊到下周末江边安排时打开",
+            kind="commitment",
+            force=True,
+        )
+        self.assertEqual(e["action"], "created")
+        self.assertNotEqual(e["id"], a["id"])
+
+    # 4. Optimistic Revision, Archive, Co-Read Transitions & Boot Cache
+    def test_revision_conflict_archive_and_transitions(self) -> None:
+        profile = self._make_profile("rev_test", mode="offline")
+        bridge = PersonaMemoryBridge(profile)
+        bridge.ensure_initialized()
+        sid = "antigravity:rev_test:s1"
+
+        m1 = bridge.memory_remember(
+            sid,
+            name="喜欢的电影导演",
+            content="喜欢王家卫和是枝裕和的镜头节奏。",
+            when_to_read="聊到电影推荐或镜头语言偏好时打开",
+            kind="preference",
+            boot=True,
+        )
+        m2 = bridge.memory_remember(
+            sid,
+            name="深夜写歌习惯",
+            content="深夜写东西时喜欢放纯音乐。",
+            when_to_read="深夜一起创作配乐时打开",
+            kind="preference",
+        )
+
+        # Wrong revision raises conflict
+        with self.assertRaises(ValueError):
+            bridge.memory_revise(sid, id_or_name=m1["id"], expected_revision=99, append="错版本")
+
+        # Valid revision bumps revision and updates boot-cache
+        rev = bridge.memory_revise(
+            sid,
+            id_or_name=m1["id"],
+            expected_revision=1,
+            append="最近也开始喜欢李安。",
+        )
+        self.assertEqual(rev["revision"], 2)
+        self.assertIn("content_appended", rev["changes"])
+
+        # Co-read transition builds associative suggestion (m1 -> m2)
+        bridge.memory_read(sid, ids_or_names=[m1["id"]])
+        bridge.memory_read(sid, ids_or_names=[m2["id"]])
+        r_m1 = bridge.memory_read(sid, ids_or_names=[m1["id"]])
+        related_ids = [s["id"] for s in r_m1["memories"][0]["you_may_also_need"]]
+        self.assertIn(m2["id"], related_ids)
+
+        # Archive hides from default search & boot
+        bridge.memory_revise(sid, id_or_name=m1["id"], expected_revision=2, archived=True)
+        boot_after = bridge.memory_boot(sid, include_protocol=False)
+        self.assertEqual(len(boot_after["boot_nodes"]), 0)
+        search_default = bridge.memory_search(sid, query="王家卫", mode="keyword")
+        self.assertEqual(len(search_default["results"]), 0)
+        search_arch = bridge.memory_search(sid, query="王家卫", mode="keyword", include_archived=True)
+        self.assertEqual(len(search_arch["results"]), 1)
+
+        # Boot cache JSON exists and is valid
+        cache = json.loads(profile.boot_cache_path.read_text(encoding="utf-8"))
+        self.assertEqual(cache["profile_id"], "rev_test")
+        self.assertEqual(cache["total_count"], 1)
+
+        # Horon upstream web_api compatibility: get_graph can read our DB cleanly
+        from backend.db import HoronDB
+        from backend.web_api import get_graph
+
+        raw_db = HoronDB(db_path=profile.db_path, session_id="devonly", plugins_enabled=False)
+        try:
+            graph = get_graph(db=raw_db)
+            self.assertEqual(len(graph["nodes"]), 2)
+        finally:
+            raw_db.close()
+
+    # 5. Strict Three-Character Isolation (Zero Cross-Character Recall)
+    def test_three_character_isolation_zero_leakage(self) -> None:
+        secrets = {
+            "char_alpha": ("蓝宝石钟楼暗号", "只有 Alpha 知道的蓝宝石钟楼暗号 7749"),
+            "char_beta": ("银杏叶书签秘密", "只有 Beta 知道的银杏叶书签夹层 8821"),
+            "char_gamma": ("桂花乌龙约定", "只有 Gamma 知道的桂花乌龙秘密约定 9935"),
+        }
+        bridges: dict[str, PersonaMemoryBridge] = {}
+        for pid, (title, body) in secrets.items():
+            prof = self._make_profile(pid, mode="offline")
+            b = PersonaMemoryBridge(prof)
+            b.ensure_initialized()
+            b.memory_remember(
+                f"antigravity:{pid}:s1",
+                name=title,
+                content=body,
+                when_to_read=f"提及{title}时打开",
+                boot=True,
+            )
+            bridges[pid] = b
+
+        for viewer_pid, bridge in bridges.items():
+            boot = bridge.memory_boot(f"antigravity:{viewer_pid}:s2", include_protocol=False)
+            boot_names = [n["name"] for n in boot["boot_nodes"]]
+            self.assertEqual(boot_names, [secrets[viewer_pid][0]])
+            for other_pid, (other_title, other_body) in secrets.items():
+                if other_pid == viewer_pid:
+                    continue
+                hit = bridge.memory_search(f"antigravity:{viewer_pid}:s2", query=other_title, mode="keyword")
+                self.assertEqual(hit["results"], [], f"Cross-leak from {other_pid} to {viewer_pid}")
+                code_token = other_body.split()[-1]
+                hit2 = bridge.memory_search(f"antigravity:{viewer_pid}:s2", query=code_token, mode="keyword")
+                self.assertEqual(hit2["results"], [], f"Secret token leak from {other_pid} to {viewer_pid}")
+
+        # Path traversal profile_id rejected
+        for bad in ("../char_alpha", "char/alpha", "D:", "char alpha", ""):
+            with self.assertRaises(ValueError):
+                validate_profile_id(bad)
+
+    # 6. WAL Concurrency & Online Backup / Restore Roundtrip
+    def test_wal_concurrency_and_backup_restore(self) -> None:
+        profile = self._make_profile("wal_test", mode="offline")
+        bridge = PersonaMemoryBridge(profile)
+        bridge.ensure_initialized()
+
+        st = bridge.status()
+        self.assertEqual(st["journal_mode"].lower(), "wal")
+        self.assertEqual(st["integrity"], "ok")
+
+        def worker(i: int) -> int:
+            sid = f"antigravity:wal_test:t{i}"
+            r = bridge.memory_remember(
+                sid,
+                name=f"并发记忆节点-{i}",
+                content=f"这是第 {i} 条互不相同的并发写入内容，用于检验 WAL 无丢写。",
+                when_to_read=f"当测试并发第 {i} 条时打开",
+                force=True,
+            )
+            bridge.memory_search(sid, query=f"并发记忆节点-{i}", mode="keyword")
+            return r["id"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            ids = list(pool.map(worker, range(18)))
+        self.assertEqual(len(set(ids)), 18)
+
+        bk = bridge.backup_db()
+        self.assertTrue(Path(bk["backup_path"]).is_file())
+
+        # Mutate DB after backup, then restore and confirm rollback to backup state
+        extra = bridge.memory_remember(
+            "antigravity:wal_test:post",
+            name="备份后新增节点",
+            content="恢复后不应存在",
+            when_to_read="验证恢复用",
+            force=True,
+        )
+        self.assertEqual(bridge.status()["total_concepts"], 19)
+
+        restored = bridge.restore_db(Path(bk["backup_path"]))
+        self.assertTrue(restored["ok"])
+        self.assertTrue(Path(restored["pre_restore_backup"]).is_file())
+        self.assertEqual(bridge.status()["total_concepts"], 18)
+        search_extra = bridge.memory_search("antigravity:wal_test:post", query="备份后新增节点", mode="keyword")
+        self.assertEqual(search_extra["results"], [])
+        self.assertIsNotNone(extra["id"])
+
+    # 7. MCP 2.3 Stdio E2E Test (including `_meta` session ID and `isError: true`)
+    def test_mcp_stdio_e2e_protocol(self) -> None:
+        env = dict(os.environ)
+        env["PERSONA_MEMORY_HOME"] = str(self.home)
+        env["PERSONA_MEMORY_HORON_ROOT"] = str(self.horon_root)
+        env["PERSONA_MEMORY_MODEL_DIR"] = str(self.models_root)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONPATH"] = os.pathsep.join(
+            p for p in [os.environ.get("PYTHONPATH", ""), *sys.path] if p
+        )
+        # Inject hostile/other-host env vars to verify they are scrubbed/ignored!
+        env["HORON_REMOTE_KEY"] = "must-be-scrubbed"
+        env["CLAUDE_CODE_SESSION_ID"] = "wrong-claude-session"
+        env["CODEX_THREAD_ID"] = "wrong-codex-thread"
+
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(PACKAGE_ROOT / "run_mcp.py"),
+                "--profile",
+                "mcp_e2e",
+                "--mode",
+                "offline",
+                "--auto-init",
+            ],
+            cwd=str(PACKAGE_ROOT),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+        stderr_lines: list[str] = []
+
+        def _drain_stderr() -> None:
+            for line in proc.stderr:
+                stderr_lines.append(line)
+
+        import threading
+
+        threading.Thread(target=_drain_stderr, daemon=True).start()
+
+        def send(obj: dict) -> None:
+            proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+
+        def recv() -> dict:
+            line = proc.stdout.readline()
+            self.assertTrue(line, f"MCP closed early; stderr={''.join(stderr_lines)}")
+            return json.loads(line)
+
+        try:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test-client", "version": "0.1"},
+                    },
+                }
+            )
+            init_resp = recv()
+            self.assertIn("result", init_resp)
+
+            send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+            send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            tools_resp = recv()
+            tools = tools_resp["result"]["tools"]
+            tool_names = {t["name"] for t in tools}
+            self.assertEqual(
+                tool_names,
+                {"memory_boot", "memory_search", "memory_read", "memory_remember", "memory_revise"},
+            )
+            # Confirm NO tool exposes db_path/persona_id, NO anyOf, and NO empty enum entries (Gemini 400 rule)
+            tools_by_name = {t["name"]: t for t in tools}
+            for t in tools:
+                schema = t.get("inputSchema", {})
+                props = schema.get("properties", {})
+                self.assertNotIn("db_path", props)
+                self.assertNotIn("persona_id", props)
+                self.assertNotIn("profile", props)
+                self.assertNotIn("anyOf", json.dumps(schema), f"Tool {t['name']} emitted anyOf: {schema}")
+                for pname, pspec in props.items():
+                    if "enum" in pspec:
+                        self.assertTrue(
+                            all(isinstance(v, str) and v != "" for v in pspec["enum"]),
+                            f"Tool {t['name']}.{pname} has empty enum entry: {pspec['enum']}",
+                        )
+
+            # Confirm explicit enum values are exposed for fixed-choice fields
+            rem_props = tools_by_name["memory_remember"]["inputSchema"]["properties"]
+            self.assertEqual(
+                set(rem_props["source"]["enum"]),
+                {"user_explicit", "conversation", "migration", "manual"},
+            )
+            self.assertEqual(set(rem_props["importance"]["enum"]), {"high", "medium", "low"})
+            self.assertEqual(set(rem_props["confidence"]["enum"]), {"confirmed", "inferred", "tentative"})
+            self.assertIn("episode", rem_props["kind"]["enum"])
+            srch_props = tools_by_name["memory_search"]["inputSchema"]["properties"]
+            self.assertEqual(set(srch_props["mode"]["enum"]), {"hybrid", "keyword", "semantic"})
+
+            # Call memory_remember with Antigravity _meta conversation_id
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "memory_remember",
+                        "arguments": {
+                            "name": "E2E 约定测试",
+                            "content": "明天一起测试第一条长期记忆。",
+                            "when_to_read": "聊到明天的测试计划时打开",
+                            "kind": "commitment",
+                            "boot": True,
+                        },
+                        "_meta": {"antigravity.google/conversation_id": "conv-agy-999"},
+                    },
+                }
+            )
+            rem_resp = recv()
+            self.assertFalse(rem_resp["result"].get("isError", False))
+            rem_data = json.loads(rem_resp["result"]["content"][0]["text"])
+            self.assertTrue(rem_data["ok"])
+            self.assertEqual(rem_data["session_scope"], "meta")
+
+            # Verify session recorded in DB is `antigravity:mcp_e2e:conv-agy-999` (NOT Claude/Codex!)
+            import sqlite3
+
+            db_file = self.home / "profiles" / "mcp_e2e" / "memory.db"
+            conn = sqlite3.connect(str(db_file))
+            try:
+                sessions = [r[0] for r in conn.execute("SELECT session_id FROM sessions").fetchall()]
+            finally:
+                conn.close()
+            self.assertIn("antigravity:mcp_e2e:conv-agy-999", sessions)
+            self.assertNotIn("wrong-claude-session", sessions)
+            self.assertNotIn("wrong-codex-thread", sessions)
+
+            # Trigger an intentional revision conflict -> MUST return MCP isError: true!
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "memory_revise",
+                        "arguments": {
+                            "id_or_name": str(rem_data["id"]),
+                            "expected_revision": 42,
+                            "append": "should fail",
+                        },
+                        "_meta": {"antigravity.google/conversation_id": "conv-agy-999"},
+                    },
+                }
+            )
+            err_resp = recv()
+            self.assertTrue(err_resp["result"].get("isError"), f"Expected isError=true, got: {err_resp}")
+            err_data = json.loads(err_resp["result"]["content"][0]["text"])
+            self.assertFalse(err_data["ok"])
+            self.assertIn("Revision conflict", err_data["error"]["message"])
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            proc.wait(timeout=10)
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+    # 8. Regressions: revise when_to_read (1:1 set), alias conflict atomicity, unspaced CJK keyword_hit
+    def test_revise_when_to_read_alias_atomicity_and_unspaced_cjk_keyword_hit(self) -> None:
+        # 8a. Offline mode + local-onnx mode (if model available)
+        for mode in ("offline", "local-onnx"):
+            prof = self._make_profile(f"reg_{mode.replace('-', '_')}", mode=mode)
+            bridge = PersonaMemoryBridge(prof)
+            if mode == "local-onnx" and not bridge.semantic_enabled:
+                continue
+            bridge.ensure_initialized()
+            sid = f"antigravity:{prof.profile_id}:reg"
+
+            m1 = bridge.memory_remember(
+                sid,
+                name="群里分享自制工具遇冷时的安抚心得",
+                content="他熬夜写代码折腾开源小工具发到群里没人搭理时，直接夸细节陪他聊聊就能哄开心。",
+                when_to_read="当他在群里分享自己折腾的新玩意没人搭理时打开",
+                kind="reflection",
+                world="daily",
+                aliases=["群里遇冷安抚"],
+            )
+            self.assertEqual(m1["action"], "created")
+
+            # Bug 1 regression: memory_revise with new_when_to_read MUST use db.set (not db.add)
+            rev = bridge.memory_revise(
+                sid,
+                id_or_name=m1["id"],
+                expected_revision=1,
+                new_when_to_read="聊起他在群里分享自制新玩意遇冷、想哄他开心时打开",
+            )
+            self.assertTrue(rev["ok"])
+            self.assertIn("when_to_read_updated", rev["changes"])
+            read_back = bridge.memory_read(sid, ids_or_names=[m1["id"]])["memories"][0]
+            self.assertEqual(
+                read_back["when_to_read"],
+                "聊起他在群里分享自制新玩意遇冷、想哄他开心时打开",
+            )
+
+            # Bug 2a regression: memory_remember with colliding alias MUST NOT leave orphan concept
+            before_count = bridge.status()["total_concepts"]
+            with self.assertRaises(ValueError) as ctx:
+                bridge.memory_remember(
+                    sid,
+                    name="全新记忆但带冲突别名",
+                    content="这条记忆因为别名撞车不应该被写入数据库。",
+                    when_to_read="测试别名冲突回滚时打开",
+                    aliases=["群里遇冷安抚"],
+                    idempotency_key="idem-should-not-persist",
+                    force=True,
+                )
+            self.assertIn("already exists", str(ctx.exception))
+            self.assertEqual(bridge.status()["total_concepts"], before_count)
+            # Confirm idempotency key and orphan concept were not written
+            conn = sqlite3.connect(str(prof.db_path))
+            try:
+                orphan = conn.execute(
+                    "SELECT COUNT(*) FROM concepts WHERE name = ?", ("全新记忆但带冲突别名",)
+                ).fetchone()[0]
+                idem_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM persona_memory_idempotency WHERE idempotency_key = ?",
+                    ("idem-should-not-persist",),
+                ).fetchone()[0]
+                self.assertEqual(orphan, 0)
+                self.assertEqual(idem_cnt, 0)
+            finally:
+                conn.close()
+
+            # Bug 2b regression: memory_revise with colliding add_aliases must reject BEFORE mutating content
+            m2 = bridge.memory_remember(
+                sid,
+                name="周末散步喝热奶茶约定",
+                content="约定好周末傍晚去江边散步看日落，顺路买两杯去冰三分糖的热乌龙奶茶。",
+                when_to_read="聊到周末散步计划或买热奶茶时打开",
+                kind="commitment",
+                world="daily",
+                force=True,
+            )
+            with self.assertRaises(ValueError):
+                bridge.memory_revise(
+                    sid,
+                    id_or_name=m2["id"],
+                    expected_revision=1,
+                    new_content="这条正文不应在别名冲突时被局部写入",
+                    add_aliases=["群里遇冷安抚"],
+                )
+            m2_after = bridge.memory_read(sid, ids_or_names=[m2["id"]])["memories"][0]
+            self.assertIn("热乌龙奶茶", m2_after["content"])
+            self.assertEqual(m2_after["meta"]["revision"], 1)
+
+            # Bug 3 regression: unspaced Chinese long sentence triggers keyword_hit in BOTH keyword & hybrid modes
+            kw_res = bridge.memory_search(
+                sid,
+                query="他在群里发自己折腾的新玩意没人搭理的时候怎么哄他",
+                mode="keyword",
+                limit=5,
+            )
+            self.assertGreater(len(kw_res["results"]), 0)
+            self.assertEqual(kw_res["results"][0]["id"], m1["id"])
+            self.assertTrue(kw_res["results"][0]["keyword_hit"])
+
+            hyb_res = bridge.memory_search(
+                sid,
+                query="周末江边散步顺路买热奶茶",
+                mode="hybrid",
+                limit=5,
+            )
+            self.assertGreater(len(hyb_res["results"]), 0)
+            self.assertEqual(hyb_res["results"][0]["id"], m2["id"])
+            self.assertTrue(hyb_res["results"][0]["keyword_hit"])
+
+
+if __name__ == "__main__":
+    unittest.main()
