@@ -1168,7 +1168,7 @@
             confirm_name: confirmName,
             expected_revision: (f.meta && f.meta.revision) ?? 1,
           });
-          showToast('已彻底清除「' + res.purged_name + '」');
+          showToast('已彻底清除「' + res.purged_name + '」' + (res.backup_notice ? '（' + res.backup_notice + '）' : ''));
           state.selectedDetail = null;
           $('detailDrawer').classList.add('hidden');
           await reloadActiveProfile();
@@ -1197,10 +1197,15 @@
             boot: $('newBoot').checked,
             content: $('newContent').value.trim(),
           });
+          if (res.action === 'duplicate_suspected') {
+            const cands = (res.candidates || []).map((c) => '#' + c.id + ' ' + c.name).join('、');
+            showToast('检测到高度相似记忆（' + (cands || res.reason) + '），已保留草稿供继续编辑', true);
+            return;
+          }
           $('createDialog').close();
           $('createMemoryForm').reset();
           $('newWorld').value = 'daily';
-          showToast(res.action === 'created' ? '已写入新记忆 #' + res.id : '检测到相似/重复记忆（' + res.action + '）');
+          showToast(res.action === 'created' ? '已写入新记忆 #' + res.id : '检测到完全重复记忆（' + res.action + '）');
           await reloadActiveProfile();
           if (res.id) await openDetail(res.id);
         } catch (err) {
@@ -1441,8 +1446,11 @@
       // ── Tab 3: Reviews ────────────────────────────────────────────────────
 
       async function loadReviews(epoch = state.profileEpoch) {
-        const data = await callAppTool('pm_app_reviews', { profile_id: state.activeProfileId });
-        if (epoch !== state.profileEpoch) return;
+        const reqProfile = state.activeProfileId;
+        const data = await callAppTool('pm_app_reviews', { profile_id: reqProfile });
+        if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
+        const ownerProfile = data.profile_id || reqProfile;
+        if (ownerProfile !== state.activeProfileId) return;
         const container = $('reviewList');
         clearEl(container);
         const items = data.items || [];
@@ -1459,7 +1467,7 @@
             el(
               'p',
               'muted',
-              (item.is_creation ? '新建记忆' : '修订记忆') + ' · rev ' + item.revision + ' · ' + (item.world || 'daily') + ' · ' + formatTime(item.created_at),
+              (item.is_creation ? '新建记忆（回滚将删除整条记忆）' : '修订记忆') + ' · rev ' + item.revision + ' · ' + (item.world || 'daily') + ' · ' + formatTime(item.created_at),
             ),
           );
           head.appendChild(titleWrap);
@@ -1468,9 +1476,13 @@
           const btnApprove = el('button', 'btn btn-good btn-sm', '批准修改');
           btnApprove.type = 'button';
           btnApprove.addEventListener('click', async () => {
+            if (ownerProfile !== state.activeProfileId) {
+              showToast('角色已切换，已阻止跨角色审批操作', true);
+              return;
+            }
             try {
               await callAppTool('pm_app_approve_review', {
-                profile_id: state.activeProfileId,
+                profile_id: ownerProfile,
                 concept_id: item.concept_id,
                 expected_revision: item.revision,
               });
@@ -1480,12 +1492,16 @@
               showToast(err.message, true);
             }
           });
-          const btnRollback = el('button', 'btn btn-danger btn-sm', '回滚快照');
+          const btnRollback = el('button', 'btn btn-danger btn-sm', item.is_creation ? '回滚(删除新建)' : '回滚快照');
           btnRollback.type = 'button';
           btnRollback.addEventListener('click', async () => {
+            if (ownerProfile !== state.activeProfileId) {
+              showToast('角色已切换，已阻止跨角色回滚操作', true);
+              return;
+            }
             try {
               await callAppTool('pm_app_rollback_review', {
-                profile_id: state.activeProfileId,
+                profile_id: ownerProfile,
                 concept_id: item.concept_id,
                 expected_revision: item.revision,
               });
@@ -1749,7 +1765,7 @@
         try {
           const initResult = await sendRpc('ui/initialize', {
             protocolVersion: PROTOCOL_VERSION,
-            appInfo: { name: 'persona-memory-console', version: '1.0.0' },
+            appInfo: { name: 'persona-memory-console', version: '2.0.1' },
             appCapabilities: {},
           });
           if (!initResult || typeof initResult !== 'object') {

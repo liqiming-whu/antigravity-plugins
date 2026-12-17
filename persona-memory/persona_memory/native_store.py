@@ -1,11 +1,12 @@
-"""Zero-Horon native SQLite + FTS5 storage and retrieval kernel for Persona Memory v2.0.
+"""Zero-Horon native SQLite + FTS5 storage and retrieval kernel for Persona Memory v2.0.1.
 
 Key properties:
   - Pure Python stdlib `sqlite3` (FTS5 `unicode61` + deterministic CJK bigram tokenization).
-  - Single-transaction ACID mutations across `memories`, `memory_aliases`, `memory_tags`,
-    `memory_fts`, `memory_embeddings`, `memory_snapshots`, `memory_idempotency`, and
-    `memory_audit_log` — zero orphan records on validation or uniqueness conflicts.
+  - Explicit `BEGIN IMMEDIATE` transactions (`isolation_level=None`) across `memories`,
+    `memory_aliases`, `memory_tags`, `memory_fts`, `memory_embeddings`, `memory_snapshots`,
+    `memory_idempotency`, and `memory_audit_log` — safe against cross-process races.
   - WAL + `busy_timeout=10000` + `foreign_keys=ON`.
+  - Pre-filtered FTS5 + CJK search (world / kind / archived / tag applied BEFORE Top-K LIMIT).
   - Architecturally zero outbound network clients (no HTTP library, no remote API keys).
   - Never persists raw conversation user/assistant message text in SQLite.
 """
@@ -16,9 +17,11 @@ import hashlib
 import re
 import sqlite3
 import struct
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 SCHEMA_VERSION = 2
 ENGINE_NAME = "persona-memory-native"
@@ -35,10 +38,10 @@ FORBIDDEN_NAME_CHARS = frozenset({"→", "&", ":", "|"})
 FORBIDDEN_TAG_CHARS = frozenset({"→", "&", ":", "|"})
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_MAX_NAME_LEN = 200
-_MAX_CUE_LEN = 500
-_MAX_TAG_LEN = 80
-_MAX_WORLD_LEN = 80
+MAX_NAME_LEN = 200
+MAX_CUE_LEN = 500
+MAX_TAG_LEN = 80
+MAX_WORLD_LEN = 80
 
 _HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{1,}", re.IGNORECASE)
@@ -118,11 +121,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
 );
 
 CREATE TABLE IF NOT EXISTS memory_embeddings (
-    memory_id       INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
-    embedding       BLOB    NOT NULL,
-    embedding_model TEXT    NOT NULL,
-    dimensions      INTEGER NOT NULL,
-    updated_at      TEXT    NOT NULL
+    memory_id          INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    embedding          BLOB    NOT NULL,
+    embedding_model    TEXT    NOT NULL,
+    dimensions         INTEGER NOT NULL,
+    embedding_doc_hash TEXT    NOT NULL DEFAULT '',
+    updated_at         TEXT    NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS memory_transitions (
@@ -203,6 +207,34 @@ class OfflinePolicyError(RuntimeError):
     """Raised when semantic search or reindexing is requested in offline mode or without local weights."""
 
 
+@contextmanager
+def begin_immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run a write block inside an explicit SQLite `BEGIN IMMEDIATE` transaction (savepoint if nested)."""
+    if conn.in_transaction:
+        sp = f"sp_{uuid.uuid4().hex[:8]}"
+        conn.execute(f"SAVEPOINT {sp}")
+        try:
+            yield
+        except Exception:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            conn.execute(f"RELEASE SAVEPOINT {sp}")
+            raise
+        else:
+            conn.execute(f"RELEASE SAVEPOINT {sp}")
+        return
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    else:
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
@@ -214,6 +246,13 @@ def normalize_text(text: str | None) -> str:
 def content_hash(name: str, content: str, world: str) -> str:
     payload = f"{normalize_text(world)}\n{normalize_text(name)}\n{normalize_text(content)}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def embedding_doc_hash(doc_text: str | None) -> str:
+    clean = (doc_text or "").strip()
+    if not clean:
+        return ""
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
 
 def char_bigrams(text: str | None) -> set[str]:
@@ -276,8 +315,8 @@ def validate_name(name: str) -> str:
     clean = str(name or "").strip()
     if not clean:
         raise ValueError("Name cannot be empty.")
-    if len(clean) > _MAX_NAME_LEN:
-        raise ValueError(f"Name too long ({len(clean)} chars, max {_MAX_NAME_LEN}).")
+    if len(clean) > MAX_NAME_LEN:
+        raise ValueError(f"Name too long ({len(clean)} chars, max {MAX_NAME_LEN}).")
     if _CONTROL_CHAR_RE.search(clean):
         raise ValueError("Name cannot contain control characters.")
     bad = FORBIDDEN_NAME_CHARS & set(clean)
@@ -296,8 +335,8 @@ def validate_when_to_read(text: str) -> str:
     clean = str(text or "").strip()
     if not clean:
         raise ValueError("when_to_read cannot be empty.")
-    if len(clean) > _MAX_CUE_LEN:
-        raise ValueError(f"when_to_read too long ({len(clean)} chars, max {_MAX_CUE_LEN}).")
+    if len(clean) > MAX_CUE_LEN:
+        raise ValueError(f"when_to_read too long ({len(clean)} chars, max {MAX_CUE_LEN}).")
     return clean
 
 
@@ -309,8 +348,8 @@ def validate_tag(tag: str) -> str:
         raise ValueError(
             f"Tag {clean!r} cannot contain operator characters {sorted(FORBIDDEN_TAG_CHARS)}."
         )
-    if len(clean) > _MAX_TAG_LEN:
-        raise ValueError(f"Tag {clean!r} is too long (max {_MAX_TAG_LEN} chars).")
+    if len(clean) > MAX_TAG_LEN:
+        raise ValueError(f"Tag {clean!r} is too long (max {MAX_TAG_LEN} chars).")
     return clean
 
 
@@ -318,28 +357,24 @@ def normalize_world(world: str | None, default_world: str) -> str:
     clean = (world or default_world or "daily").strip()
     if not clean:
         clean = "daily"
-    if len(clean) > _MAX_WORLD_LEN:
-        raise ValueError(f"world is too long (max {_MAX_WORLD_LEN} chars).")
+    if len(clean) > MAX_WORLD_LEN:
+        raise ValueError(f"world is too long (max {MAX_WORLD_LEN} chars).")
     return clean
 
 
 def extract_cjk_search_tokens(query: str) -> list[str]:
-    """Extract deduplicated CJK + ASCII search tokens from natural Chinese queries (zero deps)."""
-    tokens: list[str] = []
+    """Extract deduplicated CJK + ASCII search tokens while preserving tail phrases in long queries."""
+    cjk_phrases: list[str] = []
+    cjk_bigrams: list[str] = []
+    ascii_tokens: list[str] = []
     seen: set[str] = set()
 
-    def _push(tok: str) -> None:
+    def _push(bucket: list[str], tok: str) -> None:
         t = tok.strip().lower()
         if len(t) < 2 or t in seen or t in _CJK_WEAK_BIGRAMS:
             return
         seen.add(t)
-        tokens.append(t)
-
-    for m in _ASCII_TOKEN_RE.finditer(query):
-        _push(m.group(0))
-        for sub in _ASCII_SUBPART_RE.findall(m.group(0)):
-            if len(sub) >= 2:
-                _push(sub)
+        bucket.append(t)
 
     for seg in _CJK_SPLIT_RE.split(query):
         for run_m in _CJK_RUN_RE.finditer(seg):
@@ -348,27 +383,35 @@ def extract_cjk_search_tokens(query: str) -> list[str]:
             if n < 2:
                 continue
             if n <= 4:
-                _push(run)
+                _push(cjk_phrases, run)
             if n >= 3:
                 for i in range(n - 1):
-                    _push(run[i : i + 2])
-    return tokens
+                    _push(cjk_bigrams, run[i : i + 2])
+
+    for m in _ASCII_TOKEN_RE.finditer(query):
+        _push(ascii_tokens, m.group(0))
+        for sub in _ASCII_SUBPART_RE.findall(m.group(0)):
+            if len(sub) >= 2:
+                _push(ascii_tokens, sub)
+
+    # Prioritize 3-4 char phrases + tail/head bigrams + bounded ASCII so long tech prefixes never drown out the end.
+    def _head_tail(items: list[str], cap: int) -> list[str]:
+        if len(items) <= cap:
+            return items
+        half = cap // 2
+        return items[:half] + items[-(cap - half) :]
+
+    selected_cjk = _head_tail(cjk_phrases, 14) + _head_tail(cjk_bigrams, 14)
+    selected_ascii = _head_tail(ascii_tokens, 8)
+    return selected_cjk + selected_ascii
 
 
 def build_fts_terms(text: str | None) -> str:
-    """Convert mixed Chinese + ASCII text into deterministic FTS5 unicode61 token stream.
-
-    - Each CJK run of length >= 2 emits consecutive 2-grams (`s[i:i+2]`) in exact order so
-      2-char words match directly and >=3-char words match via exact FTS5 phrase queries.
-    - Single-char CJK runs emit the character itself.
-    - ASCII words emit both full identifier (with `_` normalized) and alphanumeric subparts.
-    """
+    """Convert mixed Chinese + ASCII text into deterministic FTS5 unicode61 token stream."""
     if not text:
         return ""
     out: list[str] = []
-    pos = 0
     raw = str(text)
-    # Scan runs of CJK or ASCII alphanumeric/identifier segments in original order
     for m in re.finditer(r"[\u4e00-\u9fff]+|[A-Za-z0-9][A-Za-z0-9_.-]*", raw):
         seg = m.group(0)
         if _HAS_CJK_RE.match(seg):
@@ -386,13 +429,10 @@ def build_fts_terms(text: str | None) -> str:
                 if len(parts) > 1:
                     out.append(joined)
                 out.extend(parts)
-        pos = m.end()
-    _ = pos
     return " ".join(out)
 
 
 def _fts_phrase_for_term(term: str) -> str | None:
-    """Build a safe FTS5 MATCH expression for one search term (quoted phrase or token)."""
     tokens = build_fts_terms(term).split()
     if not tokens:
         return None
@@ -466,7 +506,8 @@ class NativeMemoryStore:
                 "Run `ensure_initialized()` / `init-profile` first."
             )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        # Explicit manual transaction control (`isolation_level=None`) paired with `begin_immediate()`
+        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         apply_sqlite_pragmas(self.conn)
 
@@ -484,7 +525,15 @@ class NativeMemoryStore:
 
     def init_schema(self) -> None:
         self.conn.executescript(NATIVE_SCHEMA_SQL)
-        with self.conn:
+        # Non-destructive column upgrade for v2.0.0 DBs lacking `embedding_doc_hash`
+        emb_cols = {
+            r["name"] for r in self.conn.execute("PRAGMA table_info(memory_embeddings)").fetchall()
+        }
+        with begin_immediate(self.conn):
+            if "embedding_doc_hash" not in emb_cols:
+                self.conn.execute(
+                    "ALTER TABLE memory_embeddings ADD COLUMN embedding_doc_hash TEXT NOT NULL DEFAULT ''"
+                )
             self.conn.execute(
                 "INSERT OR IGNORE INTO memory_kv (key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -496,10 +545,17 @@ class NativeMemoryStore:
             self.conn.execute(
                 "INSERT OR IGNORE INTO memory_kv (key, value) VALUES ('boot_revision', '1')"
             )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO memory_kv (key, value) VALUES ('db_uuid', ?)",
+                (uuid.uuid4().hex,),
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO memory_kv (key, value) VALUES ('db_generation', '1')"
+            )
 
     def touch_session(self) -> None:
         now = utc_now()
-        with self.conn:
+        with begin_immediate(self.conn):
             self.conn.execute(
                 """
                 INSERT INTO memory_sessions (session_id, host, created_at, last_active_at)
@@ -511,22 +567,42 @@ class NativeMemoryStore:
                 (self.session_id, self.host, now, now),
             )
 
+    def get_kv(self, key: str, default: str = "") -> str:
+        row = self.conn.execute("SELECT value FROM memory_kv WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
     def get_boot_revision(self) -> int:
-        row = self.conn.execute(
-            "SELECT value FROM memory_kv WHERE key = 'boot_revision'"
-        ).fetchone()
-        return int(row["value"]) if row and str(row["value"]).isdigit() else 1
+        val = self.get_kv("boot_revision", "1")
+        return int(val) if val.isdigit() else 1
 
     def bump_boot_revision(self) -> int:
+        with begin_immediate(self.conn):
+            return self.bump_boot_revision_in_tx()
+
+    def bump_boot_revision_in_tx(self) -> int:
         cur = self.get_boot_revision()
         nxt = cur + 1
-        with self.conn:
+        self.conn.execute(
+            "INSERT INTO memory_kv (key, value) VALUES ('boot_revision', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(nxt),),
+        )
+        return nxt
+
+    def get_db_generation(self) -> int:
+        val = self.get_kv("db_generation", "1")
+        return int(val) if val.isdigit() else 1
+
+    def bump_db_generation(self) -> int:
+        with begin_immediate(self.conn):
+            cur = self.get_db_generation()
+            nxt = cur + 1
             self.conn.execute(
-                "INSERT INTO memory_kv (key, value) VALUES ('boot_revision', ?) "
+                "INSERT INTO memory_kv (key, value) VALUES ('db_generation', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(nxt),),
             )
-        return nxt
+            return nxt
 
     def resolve_id(self, id_or_name: str | int) -> int:
         if isinstance(id_or_name, bool):
@@ -564,7 +640,7 @@ class NativeMemoryStore:
         return {int(r[0]) for r in rows}
 
     def sync_fts_row_in_tx(self, memory_id: int) -> None:
-        """Upsert one memory's FTS5 row inside the caller's open SQLite transaction."""
+        """Upsert one memory's FTS5 row inside the caller's open SQLite write transaction."""
         row = self.conn.execute(
             "SELECT id, name, cue_text, content FROM memories WHERE id = ?",
             (memory_id,),
@@ -590,15 +666,17 @@ class NativeMemoryStore:
         )
 
     def rebuild_all_fts(self) -> int:
-        """Rebuild the entire FTS5 inverted index inside a single transaction."""
-        rows = self.conn.execute("SELECT id, name, cue_text, content FROM memories ORDER BY id").fetchall()
-        aliases_by_id: dict[int, list[str]] = {}
-        for ar in self.conn.execute(
-            "SELECT memory_id, alias FROM memory_aliases WHERE is_primary = 0 ORDER BY memory_id, alias"
-        ).fetchall():
-            aliases_by_id.setdefault(int(ar["memory_id"]), []).append(str(ar["alias"]))
+        """Atomically rebuild the entire FTS5 inverted index inside ONE `BEGIN IMMEDIATE` transaction."""
+        with begin_immediate(self.conn):
+            rows = self.conn.execute(
+                "SELECT id, name, cue_text, content FROM memories ORDER BY id"
+            ).fetchall()
+            aliases_by_id: dict[int, list[str]] = {}
+            for ar in self.conn.execute(
+                "SELECT memory_id, alias FROM memory_aliases WHERE is_primary = 0 ORDER BY memory_id, alias"
+            ).fetchall():
+                aliases_by_id.setdefault(int(ar["memory_id"]), []).append(str(ar["alias"]))
 
-        with self.conn:
             self.conn.execute("DELETE FROM memory_fts")
             for r in rows:
                 mid = int(r["id"])
@@ -614,7 +692,7 @@ class NativeMemoryStore:
                         build_fts_terms(r["content"]),
                     ),
                 )
-        return len(rows)
+            return len(rows)
 
     def log_action(
         self,
@@ -625,7 +703,7 @@ class NativeMemoryStore:
         sub_action: str | None = None,
         success: int = 1,
     ) -> None:
-        with self.conn:
+        with begin_immediate(self.conn):
             self.log_action_in_tx(
                 command,
                 memory_id=memory_id,
@@ -690,24 +768,30 @@ class NativeMemoryStore:
                 aliases_by_id.setdefault(int(ar["memory_id"]), []).append(str(ar["alias"]))
         return tags_by_id, aliases_by_id
 
-    def get_suggested_transitions(self, memory_id: int, limit: int = 8) -> list[dict[str, Any]]:
+    def get_suggested_transitions(
+        self, memory_id: int, *, focal_world: str | None = None, limit: int = 8
+    ) -> list[dict[str, Any]]:
         rows = self.conn.execute(
-            "SELECT mt.to_memory_id, m.name, m.cue_text, mt.weight "
+            "SELECT mt.to_memory_id, m.name, m.cue_text, m.world, mt.weight "
             "FROM memory_transitions mt "
             "JOIN memories m ON m.id = mt.to_memory_id "
             "WHERE mt.from_memory_id = ? AND m.archived = 0 "
             "ORDER BY mt.weight DESC, mt.to_memory_id ASC LIMIT ?",
             (memory_id, limit),
         ).fetchall()
-        return [
-            {
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item: dict[str, Any] = {
                 "id": int(r["to_memory_id"]),
                 "name": str(r["name"]),
                 "when_to_read": str(r["cue_text"] or ""),
+                "world": str(r["world"]),
                 "weight": round(float(r["weight"]), 3),
             }
-            for r in rows
-        ]
+            if focal_world is not None:
+                item["same_world"] = str(r["world"]) == focal_world
+            out.append(item)
+        return out
 
     def read_memory_record(self, id_or_name: str | int, *, suggestion_limit: int = 6) -> dict[str, Any]:
         mid = self.resolve_id(id_or_name)
@@ -727,13 +811,17 @@ class NativeMemoryStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "is_boot": bool(row["is_boot"]),
-            "suggested_next": self.get_suggested_transitions(mid, limit=suggestion_limit),
+            "suggested_next": self.get_suggested_transitions(
+                mid, focal_world=str(row["world"]), limit=suggestion_limit
+            ),
         }
 
     # ── Co-Read Transitions & Recent Mutations ───────────────────────────────
 
     def record_transition(self, to_ids: list[int]) -> None:
-        """Record implicit co-read attention transitions A -> B across sequential reads."""
+        """Record implicit co-read attention transitions A -> B across explicit reads."""
+        if ":ephemeral-" in self.session_id:
+            return
         unique_to = list(dict.fromkeys(int(x) for x in to_ids))
         if not unique_to:
             return
@@ -742,7 +830,7 @@ class NativeMemoryStore:
         recent_reads = self.conn.execute(
             f"SELECT id, memory_id, timestamp, sub_action FROM memory_audit_log "
             f"WHERE command IN ({ph_cmd}) AND success = 1 AND session_id = ? AND memory_id IS NOT NULL "
-            f"ORDER BY id DESC LIMIT 30",
+            f"ORDER BY id DESC LIMIT 60",
             (*_READ_COMMANDS, self.session_id),
         ).fetchall()
         if not recent_reads:
@@ -783,7 +871,7 @@ class NativeMemoryStore:
 
         now_str = utc_now()
         delta_base = _AUTO_TRANSITION_STEP / len(unique_to)
-        with self.conn:
+        with begin_immediate(self.conn):
             for from_id, relevance in sources:
                 exists = self.conn.execute(
                     "SELECT 1 FROM memories WHERE id = ?", (from_id,)
@@ -800,6 +888,11 @@ class NativeMemoryStore:
                 )
                 for to_id in unique_to:
                     if to_id == from_id:
+                        continue
+                    to_exists = self.conn.execute(
+                        "SELECT 1 FROM memories WHERE id = ?", (to_id,)
+                    ).fetchone()
+                    if not to_exists:
                         continue
                     cur = self.conn.execute(
                         "SELECT weight FROM memory_transitions "
@@ -855,7 +948,6 @@ class NativeMemoryStore:
                 for r in rows
             ]
 
-        # Fallback if audit log was empty/pruned: latest updated active memories
         fb = self.conn.execute(
             "SELECT id, name, updated_at, cue_text, kind, world "
             "FROM memories WHERE archived = 0 ORDER BY updated_at DESC, id DESC LIMIT ?",
@@ -873,75 +965,122 @@ class NativeMemoryStore:
             for r in fb
         ]
 
-    # ── Native FTS5 + CJK Hybrid Keyword Search ──────────────────────────────
+    # ── Native Pre-Filtered FTS5 + CJK Hybrid Keyword Search ─────────────────
+
+    @staticmethod
+    def _build_memory_filter_sql(
+        *,
+        world: str | None,
+        kind: str | None,
+        include_archived: bool,
+        tag_expr: str | None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_archived:
+            clauses.append("m.archived = 0")
+        if world is not None:
+            clauses.append("m.world = ?")
+            params.append(world)
+        if kind is not None:
+            clauses.append("m.kind = ?")
+            params.append(kind)
+        if tag_expr:
+            subq, tag_params = parse_tag_filter_sql(tag_expr)
+            clauses.append(f"m.id IN ({subq})")
+            params.extend(tag_params)
+        return (" AND ".join(clauses) if clauses else "1=1"), params
+
+    def _run_like_filtered_search(
+        self,
+        terms: list[str],
+        *,
+        where_sql: str,
+        where_params: list[Any],
+        limit: int,
+    ) -> list[sqlite3.Row]:
+        likes = [
+            "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            for t in terms
+        ]
+        cond_parts = [
+            "(m.name LIKE ? ESCAPE '\\' OR m.cue_text LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' "
+            "OR EXISTS (SELECT 1 FROM memory_aliases a WHERE a.memory_id = m.id AND a.alias LIKE ? ESCAPE '\\'))"
+            for _ in terms
+        ]
+        params: list[Any] = list(where_params)
+        for lk in likes:
+            params.extend([lk, lk, lk, lk])
+        return self.conn.execute(
+            f"SELECT m.id, m.name, m.cue_text, m.content, 0.0 AS rank_score "
+            f"FROM memories m WHERE ({where_sql}) AND {' AND '.join(cond_parts)} "
+            f"ORDER BY m.id ASC LIMIT ?",
+            [*params, max(limit * 4, 80)],
+        ).fetchall()
 
     def _run_fts_exact_search(
         self,
         clean_query: str,
         *,
-        allowed_ids: set[int] | None,
+        where_sql: str,
+        where_params: list[Any],
         limit: int,
     ) -> tuple[dict[int, float], dict[int, str]]:
-        """All-terms keyword search backed by FTS5 BM25 + exact field attribution."""
+        """Pre-filtered all-terms keyword search backed by FTS5 BM25 + exact field attribution."""
         terms = list(dict.fromkeys(clean_query.split()))
         if not terms:
             return {}, {}
 
-        fts_parts: list[str] = []
-        can_use_fts = True
-        for t in terms:
-            expr = _fts_phrase_for_term(t)
-            if not expr:
-                can_use_fts = False
-                break
-            fts_parts.append(expr)
+        is_single_char = len(terms) == 1 and len(terms[0]) == 1
+        is_unspaced_long_cjk = (
+            len(terms) == 1 and len(clean_query) >= 4 and bool(_HAS_CJK_RE.search(clean_query))
+        )
 
         candidate_rows: list[sqlite3.Row] = []
-        if can_use_fts and fts_parts:
-            match_expr = " ".join(fts_parts)
-            try:
-                candidate_rows = self.conn.execute(
-                    """
-                    SELECT m.id, m.name, m.cue_text, m.content,
-                           bm25(memory_fts, 4.0, 3.5, 2.0, 1.0) AS rank_score
-                    FROM memory_fts
-                    JOIN memories m ON m.id = memory_fts.rowid
-                    WHERE memory_fts MATCH ?
-                    ORDER BY rank_score ASC, m.id ASC
-                    LIMIT ?
-                    """,
-                    (match_expr, max(limit * 4, 80)),
-                ).fetchall()
-            except sqlite3.OperationalError:
-                candidate_rows = []
+        if is_single_char:
+            # Single-character queries always use bounded pre-filtered substring search so
+            # adding a standalone 1-char entry never masks multi-char entries containing that char.
+            candidate_rows = self._run_like_filtered_search(
+                terms, where_sql=where_sql, where_params=where_params, limit=limit
+            )
+        else:
+            fts_parts: list[str] = []
+            can_use_fts = True
+            for t in terms:
+                expr = _fts_phrase_for_term(t)
+                if not expr:
+                    can_use_fts = False
+                    break
+                fts_parts.append(expr)
 
-        # Substring LIKE fallback ONLY when FTS5 returned 0 hits (e.g. mid-word ASCII substring)
-        if not candidate_rows:
-            likes = [
-                "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                for t in terms
-            ]
-            cond_parts = [
-                "(m.name LIKE ? ESCAPE '\\' OR m.cue_text LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' "
-                "OR EXISTS (SELECT 1 FROM memory_aliases a WHERE a.memory_id = m.id AND a.alias LIKE ? ESCAPE '\\'))"
-                for _ in terms
-            ]
-            params: list[Any] = []
-            for lk in likes:
-                params.extend([lk, lk, lk, lk])
-            candidate_rows = self.conn.execute(
-                f"SELECT m.id, m.name, m.cue_text, m.content, 0.0 AS rank_score "
-                f"FROM memories m WHERE {' AND '.join(cond_parts)} ORDER BY m.id ASC LIMIT ?",
-                [*params, max(limit * 4, 80)],
-            ).fetchall()
+            if can_use_fts and fts_parts:
+                match_expr = " ".join(fts_parts)
+                try:
+                    candidate_rows = self.conn.execute(
+                        f"""
+                        SELECT m.id, m.name, m.cue_text, m.content,
+                               bm25(memory_fts, 4.0, 3.5, 2.0, 1.0) AS rank_score
+                        FROM memory_fts
+                        JOIN memories m ON m.id = memory_fts.rowid
+                        WHERE memory_fts MATCH ? AND ({where_sql})
+                        ORDER BY rank_score ASC, m.id ASC
+                        LIMIT ?
+                        """,
+                        [match_expr, *where_params, max(limit * 4, 80)],
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    candidate_rows = []
+
+            # Skip wasteful full-table LIKE for unspaced natural CJK sentences (handled by FTS5 CJK stage)
+            if not candidate_rows and not is_unspaced_long_cjk:
+                candidate_rows = self._run_like_filtered_search(
+                    terms, where_sql=where_sql, where_params=where_params, limit=limit
+                )
 
         if not candidate_rows:
             return {}, {}
 
-        cids = [int(r["id"]) for r in candidate_rows if allowed_ids is None or int(r["id"]) in allowed_ids]
-        if not cids:
-            return {}, {}
-
+        cids = [int(r["id"]) for r in candidate_rows]
         _, aliases_by_id = self.get_tags_and_aliases(cids)
         terms_lower = [t.lower() for t in terms]
         q_lower = clean_query.lower()
@@ -949,8 +1088,6 @@ class NativeMemoryStore:
         scored: list[tuple[int, int, int, str]] = []
         for r in candidate_rows:
             mid = int(r["id"])
-            if allowed_ids is not None and mid not in allowed_ids:
-                continue
             name_s = str(r["name"] or "")
             cue_s = str(r["cue_text"] or "")
             body_s = str(r["content"] or "")
@@ -1000,17 +1137,17 @@ class NativeMemoryStore:
         self,
         clean_query: str,
         *,
-        allowed_ids: set[int] | None,
+        where_sql: str,
+        where_params: list[Any],
         limit: int,
     ) -> tuple[dict[int, float], dict[int, str]]:
-        """FTS5-indexed CJK token retrieval for natural unspaced Chinese sentences."""
+        """Pre-filtered FTS5-indexed CJK token retrieval for natural unspaced Chinese sentences."""
         tokens = extract_cjk_search_tokens(clean_query)
         if not tokens:
             return {}, {}
 
-        # Use FTS5 OR across extracted tokens to pull candidate rows in O(log N)
         fts_or_parts: list[str] = []
-        for tok in tokens[:24]:
+        for tok in tokens[:28]:
             expr = _fts_phrase_for_term(tok)
             if expr and expr not in fts_or_parts:
                 fts_or_parts.append(expr)
@@ -1020,16 +1157,16 @@ class NativeMemoryStore:
         match_expr = " OR ".join(fts_or_parts)
         try:
             rows = self.conn.execute(
-                """
+                f"""
                 SELECT m.id, m.name, m.cue_text, m.content,
                        bm25(memory_fts, 4.0, 3.5, 2.0, 1.0) AS rank_score
                 FROM memory_fts
                 JOIN memories m ON m.id = memory_fts.rowid
-                WHERE memory_fts MATCH ?
+                WHERE memory_fts MATCH ? AND ({where_sql})
                 ORDER BY rank_score ASC, m.id ASC
                 LIMIT ?
                 """,
-                (match_expr, max(limit * 4, 80)),
+                [match_expr, *where_params, max(limit * 4, 80)],
             ).fetchall()
         except sqlite3.OperationalError:
             return {}, {}
@@ -1037,9 +1174,7 @@ class NativeMemoryStore:
         if not rows:
             return {}, {}
 
-        cids = [int(r["id"]) for r in rows if allowed_ids is None or int(r["id"]) in allowed_ids]
-        if not cids:
-            return {}, {}
+        cids = [int(r["id"]) for r in rows]
         _, aliases_by_id = self.get_tags_and_aliases(cids)
 
         distinct_token_count = len(tokens)
@@ -1048,8 +1183,6 @@ class NativeMemoryStore:
         scored: list[tuple[float, int, str]] = []
         for r in rows:
             mid = int(r["id"])
-            if allowed_ids is not None and mid not in allowed_ids:
-                continue
             name_l = str(r["name"] or "").lower()
             alias_l = " ".join(aliases_by_id.get(mid, [])).lower()
             cue_l = str(r["cue_text"] or "").lower()
@@ -1118,21 +1251,21 @@ class NativeMemoryStore:
         clean_query: str,
         *,
         tag_expr: str | None = None,
+        world: str | None = None,
+        kind: str | None = None,
+        include_archived: bool = False,
         limit: int = 40,
     ) -> tuple[dict[int, float], dict[int, str]]:
-        """Combined exact FTS5 + CJK sentence FTS5 retrieval."""
-        allowed_ids: set[int] | None = None
-        if tag_expr:
-            allowed_ids = self.get_ids_by_tag_expr(tag_expr)
-            if not allowed_ids:
-                return {}, {}
-
+        """Pre-filtered exact FTS5 + CJK sentence FTS5 retrieval."""
+        where_sql, where_params = self._build_memory_filter_sql(
+            world=world, kind=kind, include_archived=include_archived, tag_expr=tag_expr
+        )
         kw_scores, kw_snippets = self._run_fts_exact_search(
-            clean_query, allowed_ids=allowed_ids, limit=limit
+            clean_query, where_sql=where_sql, where_params=where_params, limit=limit
         )
         if _HAS_CJK_RE.search(clean_query) and len(clean_query) >= 4 and len(kw_scores) < limit:
             fb_scores, fb_snips = self._run_fts_cjk_sentence_search(
-                clean_query, allowed_ids=allowed_ids, limit=limit
+                clean_query, where_sql=where_sql, where_params=where_params, limit=limit
             )
             for mid, sc in fb_scores.items():
                 if mid not in kw_scores or sc > kw_scores[mid]:
@@ -1141,7 +1274,7 @@ class NativeMemoryStore:
                     kw_snippets[mid] = fb_snips[mid]
         return kw_scores, kw_snippets
 
-    # ── Snapshots (Human Review & Rollback) ──────────────────────────────────
+    # ── Snapshots (Human Review & Atomic Transactional Rollback) ─────────────
 
     def capture_creation_snapshot_in_tx(
         self, memory_id: int, memory_name: str, *, base_revision: int = 1
@@ -1232,41 +1365,77 @@ class NativeMemoryStore:
             )
         return items
 
-    def approve_snapshots(self, memory_id: int) -> tuple[str, str]:
-        row = self.conn.execute(
-            "SELECT memory_name FROM memory_snapshots WHERE memory_id = ? LIMIT 1",
-            (memory_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError(f"No pending snapshots found for memory ID {memory_id}.")
-        cname = str(row["memory_name"])
-        with self.conn:
+    def approve_snapshots(
+        self, memory_id: int, *, expected_revision: int | None = None
+    ) -> tuple[str, str]:
+        with begin_immediate(self.conn):
+            snap_row = self.conn.execute(
+                "SELECT memory_name, base_revision FROM memory_snapshots WHERE memory_id = ? LIMIT 1",
+                (memory_id,),
+            ).fetchone()
+            if snap_row is None:
+                raise ValueError(f"No pending snapshots found for memory ID {memory_id}.")
+            live_row = self.conn.execute(
+                "SELECT revision, name FROM memories WHERE id = ?", (memory_id,)
+            ).fetchone()
+            current_rev = int(live_row["revision"]) if live_row else int(snap_row["base_revision"])
+            if expected_revision is not None and int(expected_revision) != current_rev:
+                raise ValueError(
+                    f"Revision conflict while approving review for memory {memory_id}: "
+                    f"expected {expected_revision}, current is {current_rev}."
+                )
+            cname = str(live_row["name"]) if live_row else str(snap_row["memory_name"])
             self.conn.execute("DELETE FROM memory_snapshots WHERE memory_id = ?", (memory_id,))
             self.log_action_in_tx("review_approve", memory_id=memory_id, memory_name=cname)
-        return cname, f"Success. Approved changes for memory '{cname}' (id={memory_id})."
+            return cname, f"Success. Approved changes for memory '{cname}' (id={memory_id})."
 
     def rollback_snapshots(
-        self, memory_id: int, *, default_world: str
+        self,
+        memory_id: int,
+        *,
+        default_world: str,
+        expected_revision: int | None = None,
+        protect_boot_anchors: bool = False,
+        allow_boot_mutation: bool = False,
     ) -> dict[str, Any]:
-        """Atomically roll back pending snapshots for one memory and update FTS5."""
-        snap_rows = self.conn.execute(
-            "SELECT id, memory_name, field, original_value, is_creation "
-            "FROM memory_snapshots WHERE memory_id = ?",
-            (memory_id,),
-        ).fetchall()
-        if not snap_rows:
-            raise ValueError(f"No pending snapshots found for memory ID {memory_id}.")
+        """Atomically roll back pending snapshots inside `BEGIN IMMEDIATE`, clearing stale vectors."""
+        with begin_immediate(self.conn):
+            snap_rows = self.conn.execute(
+                "SELECT id, memory_name, field, original_value, is_creation, base_revision "
+                "FROM memory_snapshots WHERE memory_id = ?",
+                (memory_id,),
+            ).fetchall()
+            if not snap_rows:
+                raise ValueError(f"No pending snapshots found for memory ID {memory_id}.")
 
-        snap_name = str(snap_rows[0]["memory_name"])
-        is_creation = any(int(r["is_creation"]) == 1 for r in snap_rows)
-        live = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
-        now = utc_now()
+            snap_name = str(snap_rows[0]["memory_name"])
+            is_creation = any(int(r["is_creation"]) == 1 for r in snap_rows)
+            live = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            current_rev = int(live["revision"]) if live else int(snap_rows[0]["base_revision"])
+            if expected_revision is not None and int(expected_revision) != current_rev:
+                raise ValueError(
+                    f"Revision conflict while rolling back memory {memory_id}: "
+                    f"expected {expected_revision}, current is {current_rev}."
+                )
 
-        deleted = False
-        reembed_doc: str | None = None
-        final_name = snap_name
+            if (
+                live is not None
+                and is_creation
+                and protect_boot_anchors
+                and bool(live["is_boot"])
+                and not allow_boot_mutation
+            ):
+                raise ValueError(
+                    f"Memory {memory_id} ({live['name']!r}) is a protected boot anchor; "
+                    "pass allow_boot_mutation=True to roll back its creation."
+                )
 
-        with self.conn:
+            now = utc_now()
+            deleted = False
+            reembed_doc: str | None = None
+            final_name = snap_name
+            final_rev = current_rev
+
             if live is None:
                 if is_creation:
                     self.conn.execute("DELETE FROM memory_snapshots WHERE memory_id = ?", (memory_id,))
@@ -1293,7 +1462,9 @@ class NativeMemoryStore:
                         (snap_name, memory_id),
                     )
                     self.sync_fts_row_in_tx(memory_id)
+                    self.conn.execute("DELETE FROM memory_embeddings WHERE memory_id = ?", (memory_id,))
                     self.conn.execute("DELETE FROM memory_snapshots WHERE memory_id = ?", (memory_id,))
+                    final_rev = 1
                     reembed_doc = embedding_document(snap_name, orig_cue, orig_content)
             elif is_creation:
                 self.conn.execute("DELETE FROM memory_fts WHERE rowid = ?", (memory_id,))
@@ -1310,22 +1481,30 @@ class NativeMemoryStore:
                     elif r["field"] == "when_to_read":
                         next_cue = str(r["original_value"] or "")
                 world = str(live["world"] or default_world)
-                next_rev = int(live["revision"]) + 1
+                final_rev = current_rev + 1
                 chash = content_hash(final_name, next_content, world)
-                self.conn.execute(
+                cur = self.conn.execute(
                     "UPDATE memories SET content = ?, cue_text = ?, revision = ?, "
-                    "content_hash = ?, updated_at = ? WHERE id = ?",
-                    (next_content, next_cue, next_rev, chash, now, memory_id),
+                    "content_hash = ?, updated_at = ? WHERE id = ? AND revision = ?",
+                    (next_content, next_cue, final_rev, chash, now, memory_id, current_rev),
                 )
+                if cur.rowcount != 1:
+                    raise ValueError(
+                        f"Revision conflict while rolling back memory {memory_id}: concurrent write detected."
+                    )
                 self.sync_fts_row_in_tx(memory_id)
+                # Clear potentially stale embedding inside the same transaction so offline/failed ONNX never leaves stale vectors
+                self.conn.execute("DELETE FROM memory_embeddings WHERE memory_id = ?", (memory_id,))
                 self.conn.execute("DELETE FROM memory_snapshots WHERE memory_id = ?", (memory_id,))
                 reembed_doc = embedding_document(final_name, next_cue, next_content)
 
             self.log_action_in_tx("review_rollback", memory_id=memory_id, memory_name=final_name)
+            self.bump_boot_revision_in_tx()
 
         return {
             "concept_name": final_name,
             "deleted": deleted,
+            "revision": final_rev,
             "reembed_doc": reembed_doc,
             "message": f"Success. Rolled back changes for memory '{final_name}' (id={memory_id}).",
         }

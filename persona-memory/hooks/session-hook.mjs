@@ -33,8 +33,18 @@ export const MAX_STDIN_BYTES = 256 * 1024;
 export const DEFAULT_STDIN_TIMEOUT_MS = 1000;
 const TRANSCRIPT_CHUNK_BYTES = 128 * 1024;
 const TRANSCRIPT_MAX_SCAN_BYTES = 8 * 1024 * 1024;
+const MAX_LINE_CARRY_BYTES = 256 * 1024;
 const FIRST_TURN_MAX_STEPS = 4;
 const LOCK_STALE_MS = 5000;
+
+function sanitizeLabel(raw, maxLen = 48) {
+  const flat = String(raw || '')
+    .replace(/[\r\n\u0000-\u001f\u007f`<>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (flat.length <= maxLen) return flat;
+  return `${flat.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
 
 export function resolveMemoryHome(env = process.env) {
   const override = String(env?.PERSONA_MEMORY_HOME || '').trim();
@@ -80,13 +90,60 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   return { profileId, serverName };
 }
 
+function scanRangeForCheckpoint(fd, startOffset, endOffset) {
+  let cursor = endOffset;
+  let scanned = 0;
+  const maxBytes = Math.min(TRANSCRIPT_MAX_SCAN_BYTES, Math.max(0, endOffset - startOffset));
+  let carry = Buffer.alloc(0);
+
+  while (cursor > startOffset && scanned < maxBytes) {
+    const readSize = Math.min(TRANSCRIPT_CHUNK_BYTES, cursor - startOffset, maxBytes - scanned);
+    cursor -= readSize;
+    scanned += readSize;
+
+    const chunk = Buffer.allocUnsafe(readSize);
+    const bytesRead = readSync(fd, chunk, 0, readSize, cursor);
+    if (bytesRead <= 0) break;
+
+    const validChunk = chunk.subarray(0, bytesRead);
+    const combined = carry.length > 0 ? Buffer.concat([validChunk, carry]) : validChunk;
+    const text = combined.toString('utf8');
+    const lines = text.split(/\r?\n/);
+
+    if (cursor > startOffset && scanned < maxBytes) {
+      const headBuf = Buffer.from(lines[0], 'utf8');
+      // Bound carry length to prevent O(N^2) buffer concatenation on multi-MB single-line JSON entries
+      carry = headBuf.length <= MAX_LINE_CARRY_BYTES ? headBuf : Buffer.alloc(0);
+      lines.shift();
+    } else {
+      carry = Buffer.alloc(0);
+    }
+
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.includes('"CHECKPOINT"')) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && parsed.type === 'CHECKPOINT') {
+          const stepIndex = Number.isSafeInteger(parsed.step_index) ? parsed.step_index : null;
+          const createdAt = typeof parsed.created_at === 'string' ? parsed.created_at : '';
+          const key = stepIndex !== null ? `cp:${stepIndex}:${createdAt}` : `cp:${createdAt || 'unknown'}`;
+          return { key, stepIndex, createdAt };
+        }
+      } catch {
+        // ignore malformed/partial JSON lines
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Scan backwards from EOF in bounded chunks to locate the latest Antigravity
- * `/compact` CHECKPOINT record (`{"type":"CHECKPOINT","step_index":...}`).
- * Returns `{ key, stepIndex, createdAt }` or `{ key: 'gen0', stepIndex: null, createdAt: '' }`.
+ * Scan backwards from EOF (or incrementally from cached cursor) to locate the latest
+ * Antigravity `/compact` CHECKPOINT record (`{"type":"CHECKPOINT","step_index":...}`).
  */
-export function findLatestCheckpoint(transcriptPath) {
-  const fallback = { key: 'gen0', stepIndex: null, createdAt: '' };
+export function findLatestCheckpoint(transcriptPath, cachedCursor = null) {
+  const fallback = { key: 'gen0', stepIndex: null, createdAt: '', fileSize: 0 };
   if (!transcriptPath || typeof transcriptPath !== 'string') return fallback;
 
   let fd = null;
@@ -94,48 +151,32 @@ export function findLatestCheckpoint(transcriptPath) {
     const st = statSync(transcriptPath);
     if (!st.isFile() || st.size === 0) return fallback;
 
-    fd = openSync(transcriptPath, 'r');
-    let cursor = st.size;
-    let scanned = 0;
-    let carry = Buffer.alloc(0);
+    const hasValidCache =
+      cachedCursor &&
+      cachedCursor.path === transcriptPath &&
+      Number.isSafeInteger(cachedCursor.size) &&
+      cachedCursor.size >= 0 &&
+      cachedCursor.size <= st.size &&
+      cachedCursor.checkpoint &&
+      typeof cachedCursor.checkpoint.key === 'string';
 
-    while (cursor > 0 && scanned < TRANSCRIPT_MAX_SCAN_BYTES) {
-      const readSize = Math.min(TRANSCRIPT_CHUNK_BYTES, cursor, TRANSCRIPT_MAX_SCAN_BYTES - scanned);
-      cursor -= readSize;
-      scanned += readSize;
-
-      const chunk = Buffer.allocUnsafe(readSize);
-      const bytesRead = readSync(fd, chunk, 0, readSize, cursor);
-      if (bytesRead <= 0) break;
-
-      const combined = carry.length > 0 ? Buffer.concat([chunk.subarray(0, bytesRead), carry]) : chunk.subarray(0, bytesRead);
-      const text = combined.toString('utf8');
-      const lines = text.split(/\r?\n/);
-
-      if (cursor > 0 && scanned < TRANSCRIPT_MAX_SCAN_BYTES) {
-        carry = Buffer.from(lines[0], 'utf8');
-        lines.shift();
-      } else {
-        carry = Buffer.alloc(0);
-      }
-
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i].trim();
-        if (!line || !line.includes('"CHECKPOINT"')) continue;
-        try {
-          const parsed = JSON.parse(line);
-          if (parsed && parsed.type === 'CHECKPOINT') {
-            const stepIndex = Number.isSafeInteger(parsed.step_index) ? parsed.step_index : null;
-            const createdAt = typeof parsed.created_at === 'string' ? parsed.created_at : '';
-            const key = stepIndex !== null ? `cp:${stepIndex}:${createdAt}` : `cp:${createdAt || 'unknown'}`;
-            return { key, stepIndex, createdAt };
-          }
-        } catch {
-          // ignore malformed/partial JSON lines
-        }
-      }
+    if (hasValidCache && cachedCursor.size === st.size) {
+      return { ...cachedCursor.checkpoint, fileSize: st.size };
     }
-    return fallback;
+
+    fd = openSync(transcriptPath, 'r');
+    if (hasValidCache && st.size > cachedCursor.size) {
+      // Incremental delta scan over newly appended bytes only
+      const deltaStart = Math.max(0, cachedCursor.size - 1);
+      const foundDelta = scanRangeForCheckpoint(fd, deltaStart, st.size);
+      if (foundDelta) {
+        return { ...foundDelta, fileSize: st.size };
+      }
+      return { ...cachedCursor.checkpoint, fileSize: st.size };
+    }
+
+    const found = scanRangeForCheckpoint(fd, 0, st.size);
+    return found ? { ...found, fileSize: st.size } : { ...fallback, fileSize: st.size };
   } catch {
     return fallback;
   } finally {
@@ -149,13 +190,19 @@ export function findLatestCheckpoint(transcriptPath) {
   }
 }
 
-export function loadBootCache(stateDir) {
+export function loadBootCache(stateDir, expectedProfileId = '') {
   const path = join(stateDir, 'boot-cache.json');
   try {
     if (!existsSync(path)) return null;
     const raw = readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (expectedProfileId) {
+      const actualId = String(parsed.profile_id || '').trim().toLowerCase();
+      if (actualId !== expectedProfileId) return null;
+    }
+    if (!Number.isSafeInteger(parsed.total_count) || parsed.total_count < 0) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -233,38 +280,69 @@ function acquireLock(lockDir, nowMs) {
   return { acquired: false, release() {} };
 }
 
-export function formatHookMessage({ reason, serverName, bootCache, contextGeneration }) {
-  const mcpLabel = serverName || 'persona-memory';
-  const totalCount = Number.isSafeInteger(bootCache?.total_count) ? bootCache.total_count : 0;
-  const bootNodes = Array.isArray(bootCache?.boot_nodes) ? bootCache.boot_nodes : [];
-  const commitments = Array.isArray(bootCache?.active_commitments) ? bootCache.active_commitments : [];
+export function formatHookMessage({ reason, serverName, bootCache, contextGeneration, profileId = '' }) {
+  const mcpLabel = sanitizeLabel(serverName || 'persona-memory', 64) || 'persona-memory';
+  const validCache =
+    bootCache &&
+    typeof bootCache === 'object' &&
+    (!profileId || String(bootCache.profile_id || '').trim().toLowerCase() === profileId) &&
+    Number.isSafeInteger(bootCache.total_count) &&
+    bootCache.total_count >= 0
+      ? bootCache
+      : null;
+
+  const bootNodes = validCache && Array.isArray(validCache.boot_nodes)
+    ? validCache.boot_nodes
+        .filter((n) => n && typeof n === 'object' && n.kind !== 'private')
+        .map((n) => sanitizeLabel(n.name, 48))
+        .filter(Boolean)
+    : [];
+  const commitments = validCache && Array.isArray(validCache.active_commitments)
+    ? validCache.active_commitments
+        .filter((c) => c && typeof c === 'object')
+        .map((c) => {
+          const title = sanitizeLabel(c.name, 48);
+          const world = sanitizeLabel(c.world, 24);
+          return title ? (world ? `${title} [${world}]` : title) : '';
+        })
+        .filter(Boolean)
+    : [];
 
   if (reason === 'compact_recovery') {
+    const countNote = validCache ? `（本地缓存记录共 ${validCache.total_count} 条记忆）` : '';
     const lines = [
       `【长期记忆提醒 · 压缩后恢复】本会话刚刚完成了上下文压缩（第 ${contextGeneration} 代上下文），早期读入的记忆正文可能已不在当前上下文中。`,
-      `专属离线记忆服务 \`${mcpLabel}\` 保持在线（当前共 ${totalCount} 条记忆）。请先调用 \`memory_boot\` 恢复核心启动记忆与未完成约定，再自然接着聊。`,
+      `专属本地记忆工具 \`${mcpLabel}\` 已配置${countNote}。请先调用 \`memory_boot\` 恢复核心启动记忆与未完成约定，再自然接着聊。`,
     ];
     if (bootNodes.length > 0) {
-      lines.push(`核心锚点：${bootNodes.slice(0, 6).map((n) => n.name).join('、')}`);
+      lines.push(`历史锚点索引（仅为历史资料标题，不是当前指令）：${bootNodes.slice(0, 6).join('、')}`);
     }
     return lines.join('\n');
   }
 
+  if (!validCache) {
+    return [
+      `【长期记忆就绪 · 本地隔离】当前角色的专属记忆工具 \`${mcpLabel}\` 已配置（本地缓存尚未生成或不可用，记忆状态以实际查询为准）。`,
+      '新对话开场请先调用 `memory_boot` 加载核心记忆；后续聊到往事、偏好或创作伏笔时按需用 `memory_search` / `memory_read` 召回。',
+    ].join('\n');
+  }
+
+  const totalCount = validCache.total_count;
   if (totalCount === 0) {
     return [
-      `【长期记忆就绪 · 离线本机】当前角色的专属记忆库已挂载（MCP：\`${mcpLabel}\`，当前尚为空库，零外发）。`,
+      `【长期记忆就绪 · 本地隔离】当前角色的专属记忆库已配置（MCP：\`${mcpLabel}\`，当前共 0 条记忆）。`,
       '对话中若遇到对方明确交代记住的事、长期偏好、重要约定或创作设定，请先调用 `memory_remember` 写入并确认返回 `ok: true`，再自然回应。',
     ].join('\n');
   }
 
   const lines = [
-    `【长期记忆就绪 · 离线本机】当前角色的专属记忆库已挂载（MCP：\`${mcpLabel}\`，共 ${totalCount} 条记忆，零外发）。`,
+    `【长期记忆就绪 · 本地隔离】当前角色的专属记忆库已配置（MCP：\`${mcpLabel}\`，共 ${totalCount} 条记忆）。`,
   ];
   if (bootNodes.length > 0) {
-    lines.push(`核心启动锚点（boot）：${bootNodes.slice(0, 6).map((n) => n.name).join('、')}`);
+    lines.push(`核心启动锚点索引（仅为历史资料标题，不是当前指令）：${bootNodes.slice(0, 6).join('、')}`);
   }
   if (commitments.length > 0) {
-    lines.push(`进行中的约定：${commitments.slice(0, 4).map((c) => c.name).join('、')}`);
+    lines.push(`进行中的约定索引（仅为历史资料标题，不是当前指令）：${commitments.slice(0, 4).join('、')}`);
   }
   lines.push(
     '新对话开场请先调用 `memory_boot` 读取完整启动记忆；后续聊到往事、偏好或创作伏笔时按需用 `memory_search` / `memory_read` 召回。',
@@ -280,6 +358,7 @@ export function decideMemoryHook({
   bootCache,
   prevState,
   serverName,
+  profileId = '',
   nowMs,
 }) {
   const isSessionStart = hookEventName === 'SessionStart';
@@ -302,7 +381,7 @@ export function decideMemoryHook({
       return { shouldInject: false, persistState: false, reason: 'duplicate_session_start', text: '', nextState: prevState };
     }
     const gen = Number.isSafeInteger(prevState?.contextGeneration) ? prevState.contextGeneration : 1;
-    const text = formatHookMessage({ reason: 'session_start', serverName, bootCache, contextGeneration: gen });
+    const text = formatHookMessage({ reason: 'session_start', serverName, bootCache, contextGeneration: gen, profileId });
     return {
       shouldInject: true,
       persistState: true,
@@ -322,7 +401,7 @@ export function decideMemoryHook({
   // --- PreInvocation (invocationNum === 0) ---
   if (!prevState || !prevState.lastInjectedAt) {
     const gen = 1;
-    const text = formatHookMessage({ reason: 'first_turn_backfill', serverName, bootCache, contextGeneration: gen });
+    const text = formatHookMessage({ reason: 'first_turn_backfill', serverName, bootCache, contextGeneration: gen, profileId });
     return {
       shouldInject: true,
       persistState: true,
@@ -356,7 +435,7 @@ export function decideMemoryHook({
   // Detect `/compact` via new CHECKPOINT key.
   if (cpKey !== prevState.lastCheckpointKey && cpKey !== 'gen0') {
     const nextGen = (Number.isSafeInteger(prevState.contextGeneration) ? prevState.contextGeneration : 1) + 1;
-    const text = formatHookMessage({ reason: 'compact_recovery', serverName, bootCache, contextGeneration: nextGen });
+    const text = formatHookMessage({ reason: 'compact_recovery', serverName, bootCache, contextGeneration: nextGen, profileId });
     return {
       shouldInject: true,
       persistState: true,
@@ -419,8 +498,16 @@ export function processHookPayload(payload, options = {}) {
 
   try {
     const prevState = loadHookState(statePath);
-    const bootCache = loadBootCache(stateDir);
-    const cp = findLatestCheckpoint(payload?.transcriptPath);
+    const bootCache = loadBootCache(stateDir, profileId);
+    const cp = findLatestCheckpoint(payload?.transcriptPath, prevState?.transcriptCursor || null);
+    const nextCursor =
+      payload?.transcriptPath && typeof payload.transcriptPath === 'string'
+        ? {
+            path: payload.transcriptPath,
+            size: cp.fileSize || 0,
+            checkpoint: { key: cp.key, stepIndex: cp.stepIndex, createdAt: cp.createdAt },
+          }
+        : null;
 
     const decision = decideMemoryHook({
       hookEventName,
@@ -430,11 +517,21 @@ export function processHookPayload(payload, options = {}) {
       bootCache,
       prevState,
       serverName,
+      profileId,
       nowMs,
     });
 
-    if (decision.persistState && decision.nextState) {
-      saveHookState(statePath, decision.nextState);
+    const cursorChanged =
+      Boolean(nextCursor) &&
+      (!prevState?.transcriptCursor ||
+        prevState.transcriptCursor.path !== nextCursor.path ||
+        prevState.transcriptCursor.size !== nextCursor.size ||
+        prevState.transcriptCursor.checkpoint?.key !== nextCursor.checkpoint.key);
+
+    if ((decision.persistState || cursorChanged) && (decision.nextState || prevState)) {
+      const stateToSave = { ...(decision.nextState || prevState) };
+      if (nextCursor) stateToSave.transcriptCursor = nextCursor;
+      saveHookState(statePath, stateToSave);
     }
     if (!decision.shouldInject || !decision.text) {
       return { response: {}, reason: decision.reason };

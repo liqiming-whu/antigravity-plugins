@@ -3,7 +3,7 @@
 Privacy & isolation invariants:
   - Only ONE model-visible tool (`pm_open_console`), taking zero parameters and returning
     zero character memory text — it only opens the isolated UI panel.
-  - All 16 data/management tools carry `_meta: {"ui": {"visibility": ["app"]}}`, so they
+  - All 17 data/management tools carry `_meta: {"ui": {"visibility": ["app"]}}`, so they
     are strictly hidden from LLMs and callable ONLY by the isolated `ui://` panel iframe.
   - Strictly offline (zero outbound HTTP); per-profile isolated SQLite DBs & RLocks;
     reuses one read-only stateless CPU ONNX embedder instance across profiles.
@@ -28,7 +28,7 @@ from persona_memory.config import (
 from persona_memory.embedder import LocalOnnxEmbedder
 
 SERVER_NAME = "persona-memory-console"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.0.1"
 PANEL_APP_URI = "ui://persona-memory-console/panel.html"
 PANEL_APP_MIME_TYPE = "text/html;profile=mcp-app"
 MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui"

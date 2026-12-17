@@ -1,13 +1,16 @@
-"""Profile configuration, path resolution, and strict isolation helpers."""
+"""Profile configuration, path resolution, cross-process locking, and strict isolation helpers."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 VALID_MODES = frozenset({"offline", "local-onnx"})
@@ -15,6 +18,113 @@ VALID_EMBEDDING_PROVIDERS = frozenset({"none", "qwen3", "bge"})
 VALID_HOSTS = frozenset({"antigravity", "claude-code", "codex", "dsh", "local"})
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+
+_LOCK_GUARD = threading.Lock()
+_THREAD_HELD_LOCKS: dict[tuple[str, int], int] = {}
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _get_path_rlock(key: str) -> threading.RLock:
+    with _LOCK_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def interprocess_file_lock(lock_path: Path, *, timeout_sec: float = 15.0) -> Iterator[None]:
+    """Cross-platform OS-kernel-enforced exclusive lock (re-entrant within the same thread)."""
+    resolved = Path(lock_path).resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    key = str(resolved).lower() if os.name == "nt" else str(resolved)
+    tid = threading.get_ident()
+    held_key = (key, tid)
+
+    with _LOCK_GUARD:
+        depth = _THREAD_HELD_LOCKS.get(held_key, 0)
+        if depth > 0:
+            _THREAD_HELD_LOCKS[held_key] = depth + 1
+            reentered = True
+        else:
+            reentered = False
+
+    if reentered:
+        try:
+            yield
+        finally:
+            with _LOCK_GUARD:
+                cur = _THREAD_HELD_LOCKS.get(held_key, 1) - 1
+                if cur <= 0:
+                    _THREAD_HELD_LOCKS.pop(held_key, None)
+                else:
+                    _THREAD_HELD_LOCKS[held_key] = cur
+        return
+
+    path_rlock = _get_path_rlock(key)
+    deadline = time.monotonic() + max(0.1, float(timeout_sec))
+    acquired_rlock = path_rlock.acquire(timeout=max(0.1, float(timeout_sec)))
+    if not acquired_rlock:
+        raise TimeoutError(f"Timed out waiting for in-process lock: {resolved}")
+
+    fd: int | None = None
+    os_locked = False
+    try:
+        fd = os.open(str(resolved), os.O_CREAT | os.O_RDWR)
+        if os.fstat(fd).st_size == 0:
+            try:
+                os.write(fd, b"0")
+            except OSError:
+                pass
+
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os_locked = True
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Timed out waiting for cross-process lock {resolved}: {exc}"
+                    ) from exc
+                time.sleep(0.025)
+
+        with _LOCK_GUARD:
+            _THREAD_HELD_LOCKS[held_key] = 1
+        try:
+            yield
+        finally:
+            with _LOCK_GUARD:
+                _THREAD_HELD_LOCKS.pop(held_key, None)
+    finally:
+        if os_locked and fd is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        path_rlock.release()
 
 
 def default_memory_home() -> Path:
@@ -113,6 +223,10 @@ class ProfileConfig:
         return self.profile_dir / "memory.db"
 
     @property
+    def maintenance_lock_path(self) -> Path:
+        return self.profile_dir / ".db.maintenance.lock"
+
+    @property
     def state_dir(self) -> Path:
         return self.profile_dir / "state"
 
@@ -183,16 +297,22 @@ def load_profiles_registry(memory_home: Path | None = None) -> dict[str, dict[st
 def save_profile_to_registry(profile: ProfileConfig) -> Path:
     path = registry_path(profile.memory_home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing: dict[str, Any] = {}
-    if path.is_file():
-        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
-        if isinstance(loaded, dict):
-            existing = loaded.get("profiles", loaded) if isinstance(loaded.get("profiles"), dict) else loaded
-    existing[profile.profile_id] = profile.to_registry_entry()
-    payload = {"version": 2, "profiles": existing}
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    lock_file = path.with_name(f"{path.name}.lock")
+    with interprocess_file_lock(lock_file, timeout_sec=15.0):
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                existing = (
+                    loaded.get("profiles", loaded)
+                    if isinstance(loaded.get("profiles"), dict)
+                    else loaded
+                )
+        existing[profile.profile_id] = profile.to_registry_entry()
+        payload = {"version": 2, "profiles": existing}
+        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
     return path
 
 

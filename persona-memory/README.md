@@ -15,8 +15,9 @@
    - 每次新建、修订、审校回滚或彻底遗忘（Hard Purge）均在**单一 SQLite 事务**中同步主表、别名、标签、FTS5 全文索引、向量、快照与审计日志，彻底杜绝半残孤儿记录。
    - 每个角色 profile 拥有独立 SQLite 数据库（默认位于 `~/.gemini/config/agent-data/persona-memory/profiles/<profile_id>/memory.db`，可通过 `PERSONA_MEMORY_HOME` 自定义）与独立 MCP 服务名（`--profile <profile_id>`），对话工具绝不暴露 `db_path` 或 `persona_id` 参数。
 2. **架构级零外网请求（Zero Outbound HTTP）**
-   - 引擎内部不存在任何第三方远程 LLM / Embedding HTTP 客户端，且不落盘原始对话用户/助手消息。
-   - 仅支持 `local-onnx`（纯本地 CPU 单次向量推理）或 `offline`（纯 FTS5 / 别名 / Tag / 共读检索），零数据外发。
+   - 引擎内部不存在任何第三方远程 LLM / Embedding / 遥测 HTTP 客户端，且不落盘原始对话用户/助手消息。
+   - 仅支持 `local-onnx`（纯本地 CPU 单次向量推理）或 `offline`（纯 FTS5 / 别名 / Tag / 共读检索），引擎自身不向任何外部服务发送网络请求。
+   - *隐私边界说明*：对话中由面向模型的 `memory_*` MCP 工具或 `session-hook.mjs` 返回给宿主的记忆摘要会正常进入宿主模型的对话上下文；而侧边栏控制台的 17 个 `visibility: ["app"]` 数据 RPC 仅在本地 UI 面板内流转，绝不暴露给任何 LLM。
 3. **原生 SQLite FTS5 + 可插拔纯 CPU ONNX 混合检索（0 GPU 显存占用）**
    - 词法层采用 SQLite FTS5 `unicode61` 配合确定性中文 2-gram 与 ASCII 分词，无空格中文长句与精确词组均走 O(log N) 倒排索引。
    - 桌面端语义层推荐 **`Qwen3-Embedding-0.6B` INT8 ONNX**（`CPUExecutionProvider`，EOS + last-token pooling，0 显卡显存占用，单次写库严格仅计算一次富文本向量，中文评测 Top-1 100%、中位延迟约 43 ms）。

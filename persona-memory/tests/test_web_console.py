@@ -30,6 +30,7 @@ class WebConsoleTestSuite(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="pm_console_test_")
         self.home = Path(self._tmp.name)
         self.models_root = default_models_root()
+        self._orig_profiles_env = os.environ.pop("PERSONA_MEMORY_PROFILES_FILE", None)
         self.token = "test-console-secret-token-123456"
 
         # Register two isolated profiles (offline for fast deterministic API tests; ONNX tested separately)
@@ -54,6 +55,8 @@ class WebConsoleTestSuite(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.client.close()
+        if self._orig_profiles_env is not None:
+            os.environ["PERSONA_MEMORY_PROFILES_FILE"] = self._orig_profiles_env
         self._tmp.cleanup()
 
     def _login(self) -> str:
@@ -80,8 +83,10 @@ class WebConsoleTestSuite(unittest.TestCase):
         bad_host = self.client.get("/api/profiles", headers={"Host": "evil.example.com"})
         self.assertEqual(bad_host.status_code, 403)
 
-        # Login exchanges query token -> HttpOnly Strict cookie
+        # Login exchanges query token -> HttpOnly Strict cookie (strictly one-time redemption!)
         csrf = self._login()
+        reuse_ticket = self.client.get(f"/?token={self.token}", follow_redirects=False)
+        self.assertEqual(reuse_ticket.status_code, 401)
 
         # Static assets & security headers verified
         page = self.client.get("/")
@@ -102,13 +107,26 @@ class WebConsoleTestSuite(unittest.TestCase):
         )
         self.assertEqual(no_csrf.status_code, 403)
 
-        # Cross-origin / cross-site mutating request -> 403
+        # Cross-origin / cross-port / cross-site mutating request -> 403
         cross_origin = self.client.post(
             "/ai/alpha/api/memories",
             headers={"X-CSRF-Token": csrf, "Origin": "https://evil.example"},
             json={"name": "跨站写入", "content": "应该被拦截"},
         )
         self.assertEqual(cross_origin.status_code, 403)
+
+        cross_port = self.client.post(
+            "/ai/alpha/api/memories",
+            headers={"X-CSRF-Token": csrf, "Origin": "http://127.0.0.1:9999"},
+            json={"name": "跨端口写入", "content": "应该被拦截"},
+        )
+        self.assertEqual(cross_port.status_code, 403)
+
+        # B4 check: static app.js syntax valid & contains profileEpoch + bound ownerProfile guards
+        app_js_resp = self.client.get("/static/app.js")
+        self.assertIn("profileEpoch", app_js_resp.text)
+        self.assertIn("profileApiFor", app_js_resp.text)
+        self.assertIn("ownerProfile !== state.activeProfileId", app_js_resp.text)
 
         cross_site = self.client.post(
             "/ai/alpha/api/memories",

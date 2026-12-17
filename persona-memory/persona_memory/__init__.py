@@ -1,8 +1,8 @@
-"""Persona Memory v2.0 — Zero-Horon native local long-term memory engine."""
+"""Persona Memory v2.0.1 — Zero-Horon native local long-term memory engine."""
 
 from __future__ import annotations
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 from .native_store import ENGINE_NAME, SCHEMA_VERSION, OfflinePolicyError
 

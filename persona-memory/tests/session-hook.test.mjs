@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
+  decideMemoryHook,
   findLatestCheckpoint,
   processHookPayload,
 } from '../hooks/session-hook.mjs';
@@ -170,6 +171,59 @@ test('CLI subprocess runs cleanly and emits valid JSON', () => {
     const parsed = JSON.parse(res.stdout.trim());
     assert.equal(parsed.injectSteps.length, 1);
     assert.match(parsed.injectSteps[0].systemMessage.systemMessage, /memory-cli/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('W14: mismatched profile_id boot-cache & private boot nodes are rejected, incremental cursor avoids full rescan', () => {
+  const home = makeTmpHome();
+  try {
+    const stateDir = join(home, 'profiles', 'char_a', 'state');
+    mkdirSync(stateDir, { recursive: true });
+    // Poisoned/mismatched cache from another profile
+    writeFileSync(
+      join(stateDir, 'boot-cache.json'),
+      JSON.stringify({
+        version: 2,
+        profile_id: 'char_b_other',
+        total_count: 5,
+        boot_nodes: [{ id: 1, name: 'LEAKED_OTHER_PROFILE_TITLE' }],
+        active_commitments: [{ id: 2, name: 'LEAKED_OTHER_COMMITMENT', world: 'daily' }],
+      }),
+      'utf8',
+    );
+    const r = processHookPayload(
+      { hookEventName: 'SessionStart', conversationId: 'conv-iso' },
+      { profileId: 'char_a', serverName: 'memory-a', memoryHome: home, nowMs: 1_700_000_000_000 },
+    );
+    const text = r.response.injectSteps[0].systemMessage.systemMessage;
+    assert.doesNotMatch(text, /LEAKED_OTHER_PROFILE_TITLE/);
+    assert.doesNotMatch(text, /LEAKED_OTHER_COMMITMENT/);
+    assert.doesNotMatch(text, /尚为空库/);
+
+    // Direct decideMemoryHook check: mismatched profileId & private kind excluded
+    const dec = decideMemoryHook({
+      hookEventName: 'SessionStart',
+      checkpointKey: 'gen0',
+      bootCache: {
+        profile_id: 'char_a',
+        total_count: 2,
+        boot_nodes: [
+          { id: 1, name: '公开习惯', kind: 'preference' },
+          { id: 2, name: '绝密隐私', kind: 'private' },
+        ],
+        active_commitments: [{ id: 3, name: '周末散步', world: 'daily' }],
+      },
+      prevState: null,
+      serverName: 'memory-a',
+      profileId: 'char_a',
+      nowMs: 1_700_000_000_000,
+    });
+    assert.match(dec.text, /公开习惯/);
+    assert.doesNotMatch(dec.text, /绝密隐私/);
+    assert.match(dec.text, /周末散步 \[daily\]/);
+    assert.match(dec.text, /不是当前指令/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

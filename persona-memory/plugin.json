@@ -1,7 +1,7 @@
 {
   "name": "persona-memory",
   "displayName": "分角色本地长期记忆与控制台 (Persona Memory)",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Per-character, local-first long-term memory engine and sidebar MCP App console for Google Antigravity Custom Agents (zero-Horon native SQLite FTS5 + CPU ONNX Qwen3-Embedding-0.6B / BGE, architecturally zero outbound HTTP, strict per-profile SQLite isolation).",
   "author": {
     "name": "liqiming-whu",

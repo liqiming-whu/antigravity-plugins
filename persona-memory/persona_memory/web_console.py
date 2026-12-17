@@ -33,7 +33,7 @@ from .config import (
     validate_profile_id,
 )
 from .embedder import LocalOnnxEmbedder
-from .native_store import OfflinePolicyError
+from .native_store import MAX_CUE_LEN, OfflinePolicyError
 
 UI_DIR = Path(__file__).resolve().parent / "console_ui"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -55,7 +55,7 @@ CSP_HEADER = (
 class CreateMemoryBody(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     content: str = Field(..., min_length=1, max_length=20000)
-    when_to_read: str | None = Field(default=None, max_length=1000)
+    when_to_read: str | None = Field(default=None, max_length=MAX_CUE_LEN)
     kind: str = "episode"
     world: str | None = None
     importance: str = "medium"
@@ -101,27 +101,52 @@ class RestoreBackupBody(BaseModel):
     filename: str = Field(..., min_length=1, max_length=140)
 
 
-def _extract_host_without_port(host_header: str) -> str:
+def _extract_host_and_port(host_header: str) -> tuple[str, int | None]:
     raw = (host_header or "").strip().lower()
     if not raw:
-        return ""
+        return "", None
     if raw.startswith("["):
         end = raw.find("]")
-        return raw[1:end] if end != -1 else raw
+        if end == -1:
+            return raw, None
+        host = raw[1:end]
+        rest = raw[end + 1 :]
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host, int(rest[1:])
+        return host, None
     if ":" in raw:
-        return raw.rsplit(":", 1)[0]
-    return raw
+        h, p = raw.rsplit(":", 1)
+        if p.isdigit():
+            return h, int(p)
+        return h, None
+    return raw, None
 
 
-def _is_origin_allowed(origin: str, allowed_hosts: set[str]) -> bool:
+def _extract_host_without_port(host_header: str) -> str:
+    return _extract_host_and_port(host_header)[0]
+
+
+def _is_origin_allowed(origin: str, host_header: str, allowed_hosts: set[str]) -> bool:
     try:
         parsed = urlparse(origin)
     except Exception:
         return False
     if parsed.scheme not in ("http", "https"):
         return False
-    hostname = (parsed.hostname or "").lower()
-    return hostname in allowed_hosts
+    o_host = (parsed.hostname or "").lower()
+    if o_host not in allowed_hosts:
+        return False
+    req_host, req_port = _extract_host_and_port(host_header)
+    if req_host and o_host != req_host:
+        return False
+    o_port = parsed.port
+    if req_port is not None and o_port is not None and o_port != req_port:
+        return False
+    if (req_port is not None) != (o_port is not None):
+        default_port = 443 if parsed.scheme == "https" else 80
+        if (req_port or default_port) != (o_port or default_port):
+            return False
+    return True
 
 
 def _map_exception(exc: Exception) -> HTTPException:
@@ -145,12 +170,17 @@ class _ConsoleState:
         memory_home: Path,
         models_root: Path,
         console_token: str,
+        session_secret: str,
         csrf_token: str,
+        cookie_name: str = SESSION_COOKIE_NAME,
     ) -> None:
         self.memory_home = memory_home.resolve()
         self.models_root = models_root.resolve()
         self.console_token = console_token
+        self.session_secret = session_secret
         self.csrf_token = csrf_token
+        self.cookie_name = cookie_name
+        self.launch_token_redeemed = False
         self._lock = threading.RLock()
         self._bridges: dict[str, PersonaMemoryBridge] = {}
         self._embedders: dict[tuple[Any, ...], LocalOnnxEmbedder] = {}
@@ -224,13 +254,16 @@ def create_console_app(
     memory_home: Path | None = None,
     models_root: Path | None = None,
     token: str | None = None,
+    port: int | None = None,
     allow_test_host: bool = False,
 ) -> FastAPI:
     """Create the local multi-persona management FastAPI application."""
     resolved_home = (memory_home or default_memory_home()).resolve()
     resolved_models = (models_root or default_models_root()).resolve()
     console_token = token or secrets.token_urlsafe(32)
+    session_secret = secrets.token_urlsafe(32)
     csrf_token = secrets.token_urlsafe(24)
+    cookie_name = f"{SESSION_COOKIE_NAME}_{int(port)}" if port is not None else SESSION_COOKIE_NAME
 
     allowed_hosts = set(LOOPBACK_HOSTS)
     if allow_test_host:
@@ -240,7 +273,9 @@ def create_console_app(
         memory_home=resolved_home,
         models_root=resolved_models,
         console_token=console_token,
+        session_secret=session_secret,
         csrf_token=csrf_token,
+        cookie_name=cookie_name,
     )
 
     app = FastAPI(
@@ -254,8 +289,8 @@ def create_console_app(
     app.state.csrf_token = csrf_token
 
     def _is_authenticated(request: Request) -> bool:
-        cookie_val = request.cookies.get(SESSION_COOKIE_NAME, "")
-        if cookie_val and hmac.compare_digest(cookie_val, state.console_token):
+        cookie_val = request.cookies.get(state.cookie_name, "")
+        if cookie_val and hmac.compare_digest(cookie_val, state.session_secret):
             return True
         header_val = request.headers.get("x-console-token", "")
         if header_val and hmac.compare_digest(header_val, state.console_token):
@@ -264,7 +299,8 @@ def create_console_app(
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
-        host = _extract_host_without_port(request.headers.get("host", ""))
+        host_header = request.headers.get("host", "")
+        host = _extract_host_without_port(host_header)
         if host not in allowed_hosts:
             return JSONResponse(
                 status_code=403,
@@ -282,7 +318,7 @@ def create_console_app(
                 )
             if request.method in MUTATING_METHODS:
                 origin = request.headers.get("origin")
-                if origin and not _is_origin_allowed(origin, allowed_hosts):
+                if origin and not _is_origin_allowed(origin, host_header, allowed_hosts):
                     return JSONResponse(
                         status_code=403,
                         content={"ok": False, "detail": "Cross-origin mutating request blocked."},
@@ -318,15 +354,21 @@ def create_console_app(
     @app.get("/")
     def index_page(request: Request, token_q: str | None = Query(default=None, alias="token")):
         if token_q is not None:
-            if not hmac.compare_digest(token_q, state.console_token):
+            with state._lock:
+                already_used = state.launch_token_redeemed
+                valid = (not already_used) and hmac.compare_digest(token_q, state.console_token)
+                if valid:
+                    state.launch_token_redeemed = True
+            if not valid:
                 return HTMLResponse(
-                    "<!doctype html><meta charset='utf-8'><h3>访问令牌无效</h3><p>请使用终端启动输出的本机链接访问。</p>",
+                    "<!doctype html><meta charset='utf-8'><h3>访问令牌无效或已失效</h3>"
+                    "<p>一次性启动令牌仅可兑换一次会话 Cookie，请重新启动控制台或使用已认证标签页。</p>",
                     status_code=401,
                 )
             resp = RedirectResponse(url="/", status_code=303)
             resp.set_cookie(
-                key=SESSION_COOKIE_NAME,
-                value=state.console_token,
+                key=state.cookie_name,
+                value=state.session_secret,
                 httponly=True,
                 samesite="strict",
                 path="/",
@@ -446,7 +488,7 @@ def create_console_app(
         kind: str | None = None,
         tag: str | None = None,
         include_archived: bool = False,
-        limit: int = Query(default=20, ge=1, le=50),
+        limit: int = Query(default=20, ge=1, le=30),
     ):
         try:
             bridge = state.get_bridge(profile_id)
@@ -609,8 +651,10 @@ def run_console_server(
     app = create_console_app(
         memory_home=memory_home,
         models_root=models_root,
+        port=int(port),
     )
-    url = f"http://{clean_host}:{port}/?token={app.state.console_token}"
+    url_host = f"[{clean_host}]" if ":" in clean_host else clean_host
+    url = f"http://{url_host}:{port}/?token={app.state.console_token}"
     print("=" * 72, flush=True)
     print("Persona Memory Local Console (Loopback Only · Zero Egress)", flush=True)
     print(f"Open URL: {url}", flush=True)

@@ -1,42 +1,57 @@
-"""Lossless, integrity-verified migrator from v1 Horon SQLite DBs to v2 Native Persona Memory DBs.
+"""Lossless, cross-process locked migrator from v1 Horon SQLite DBs to v2 Native Persona Memory DBs.
 
-Safety invariants:
-  1. Always validates source DB `PRAGMA integrity_check == 'ok'` before reading.
-  2. Always creates & verifies a WAL-safe online backup (`pre-v2-migration-<ts>.db`)
-     BEFORE mutating or replacing the target file (unless `dry_run=True` or `create_backup=False`).
-  3. Builds the v2 database in a separate staging file, populates `memory_fts`, and performs
-     100% row-by-row content, metadata, tag, alias, and embedding SHA-256 verification.
-  4. Only after every check passes, cleanly flushes/closes WAL on both staging and target
-     (`journal_mode=DELETE`), atomically swaps via `os.replace`, and re-enables WAL.
-  5. If ANY check fails, removes the staging file and leaves the original DB untouched.
+Safety invariants (v2.0.1):
+  1. Validates source DB `PRAGMA integrity_check == 'ok'` AND exact required column schema.
+  2. Acquires the per-profile cross-process maintenance lock before mutating target DB.
+  3. Always creates & verifies a WAL-safe online backup (`pre-v2-migration-<ts>-<rand>.db`)
+     FIRST, then reads source records from THAT verified point-in-time backup snapshot so
+     concurrent writers cannot cause backup/staging divergence.
+  4. Builds the v2 database in a unique staging file, populates `memory_fts`, recomputes
+     canonical `content_hash` + `embedding_doc_hash`, preserves `sqlite_sequence` high-water
+     mark above deleted/referenced IDs, and performs 100% row-by-row parity verification.
+  5. Verifies `PRAGMA wal_checkpoint(TRUNCATE)` returns `busy == 0` and `journal_mode == 'delete'`
+     before atomic `os.replace` (never blindly deleting active WAL/SHM files); automatically
+     restores from the pre-migration backup if post-swap verification fails.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .config import interprocess_file_lock
 from .native_store import (
     ENGINE_NAME,
     NATIVE_SCHEMA_SQL,
     SCHEMA_VERSION,
     apply_sqlite_pragmas,
+    begin_immediate,
     build_fts_terms,
     content_hash,
+    embedding_doc_hash,
+    embedding_document,
     utc_now,
 )
 
+V1_REQUIRED_CONCEPTS_COLS = frozenset({"id", "name", "content", "when_to_read", "created_at", "updated_at"})
+V2_REQUIRED_MEMORIES_COLS = frozenset(
+    {"id", "name", "content", "cue_text", "kind", "world", "revision", "archived", "is_boot"}
+)
+V2_REQUIRED_KV_COLS = frozenset({"key", "value"})
+
 
 class MigrationError(RuntimeError):
-    """Raised when a v1 -> v2 migration fails integrity or parity verification."""
+    """Raised when a v1 -> v2 migration fails integrity, locking, or parity verification."""
 
 
 def detect_db_schema_version(db_path: Path) -> str:
-    """Detect whether `db_path` is 'missing', 'v2', 'v1', or 'unknown'."""
+    """Detect whether `db_path` is 'missing', 'v2', 'v1', or 'unknown' with column-level validation."""
     path = Path(db_path).resolve()
     if not path.is_file():
         return "missing"
@@ -48,13 +63,20 @@ def detect_db_schema_version(db_path: Path) -> str:
                 "SELECT name FROM sqlite_master WHERE type IN ('table', 'virtual table')"
             ).fetchall()
         }
+        if "memories" in tables and "memory_kv" in tables:
+            mem_cols = {r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+            kv_cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_kv)").fetchall()}
+            if V2_REQUIRED_MEMORIES_COLS <= mem_cols and V2_REQUIRED_KV_COLS <= kv_cols:
+                return "v2"
+            return "unknown"
+        if "concepts" in tables:
+            c_cols = {r[1] for r in conn.execute("PRAGMA table_info(concepts)").fetchall()}
+            if V1_REQUIRED_CONCEPTS_COLS <= c_cols:
+                return "v1"
+            return "unknown"
+        return "unknown"
     finally:
         conn.close()
-    if "memories" in tables and "memory_kv" in tables:
-        return "v2"
-    if "concepts" in tables:
-        return "v1"
-    return "unknown"
 
 
 def _sha256_bytes(data: bytes | bytearray | memoryview | None) -> str:
@@ -63,15 +85,12 @@ def _sha256_bytes(data: bytes | bytearray | memoryview | None) -> str:
     return hashlib.sha256(bytes(data)).hexdigest()
 
 
-def _take_verified_v1_backup(src_path: Path, backups_dir: Path, expected_concepts: int) -> Path:
+def _take_verified_v1_backup(src_path: Path, backups_dir: Path) -> Path:
     backups_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    dest = (backups_dir / f"pre-v2-migration-{stamp}.db").resolve()
-    counter = 1
-    while dest.exists():
-        dest = (backups_dir / f"pre-v2-migration-{stamp}-{counter}.db").resolve()
-        counter += 1
-    tmp = dest.with_name(f"{dest.name}.tmp.{os.getpid()}")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    suffix = secrets.token_hex(2)
+    dest = (backups_dir / f"pre-v2-migration-{stamp}-{suffix}.db").resolve()
+    tmp = dest.with_name(f"{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(2)}")
 
     src_conn = sqlite3.connect(f"{src_path.as_uri()}?mode=ro", uri=True)
     dst_conn = sqlite3.connect(str(tmp))
@@ -80,11 +99,8 @@ def _take_verified_v1_backup(src_path: Path, backups_dir: Path, expected_concept
         integrity = dst_conn.execute("PRAGMA integrity_check").fetchone()[0]
         if integrity != "ok":
             raise MigrationError(f"Pre-migration backup failed integrity_check: {integrity}")
-        bk_cnt = dst_conn.execute("SELECT COUNT(*) FROM concepts").fetchone()[0]
-        if int(bk_cnt) != expected_concepts:
-            raise MigrationError(
-                f"Pre-migration backup row count mismatch: expected {expected_concepts}, got {bk_cnt}."
-            )
+        if detect_db_schema_version(tmp) != "v1":
+            raise MigrationError("Pre-migration backup failed v1 schema validation.")
     except Exception:
         dst_conn.close()
         src_conn.close()
@@ -107,29 +123,36 @@ def _map_audit_command(cmd: str) -> str:
     return mapping.get(cmd, cmd)
 
 
-def _flush_to_single_file(db_path: Path) -> None:
-    """Checkpoint WAL and switch to DELETE journal mode so no -wal/-shm files remain."""
-    conn = sqlite3.connect(str(db_path))
+def _flush_to_single_file(db_path: Path, *, label: str = "database") -> None:
+    """Strictly checkpoint WAL (`busy == 0`) and switch to DELETE journal mode."""
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
     try:
         conn.execute("PRAGMA busy_timeout = 10000")
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("PRAGMA journal_mode = DELETE")
-        conn.commit()
+        ck = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if ck is not None and int(ck[0]) != 0:
+            raise MigrationError(
+                f"Cannot flush {label} WAL cleanly (busy={ck[0]}, log={ck[1]}, checkpointed={ck[2]}): "
+                "another connection still holds an active lock."
+            )
+        mode_row = conn.execute("PRAGMA journal_mode = DELETE").fetchone()
+        actual_mode = str(mode_row[0]).lower() if mode_row else ""
+        if actual_mode != "delete":
+            raise MigrationError(
+                f"Failed to switch {label} journal_mode to DELETE (got {actual_mode!r}); aborting swap."
+            )
     finally:
         conn.close()
 
 
-def migrate_v1_to_v2(
-    db_path: Path,
+def _migrate_v1_to_v2_locked(
+    target: Path,
     *,
-    backups_dir: Path | None = None,
-    default_world: str = "daily",
-    default_host: str = "antigravity",
-    create_backup: bool = True,
-    dry_run: bool = False,
+    backups_dir: Path | None,
+    default_world: str,
+    default_host: str,
+    create_backup: bool,
+    dry_run: bool,
 ) -> dict[str, Any]:
-    """Migrate a v1 Horon-based SQLite DB into the v2 Native Persona Memory schema."""
-    target = Path(db_path).resolve()
     version = detect_db_schema_version(target)
     if version == "missing":
         raise FileNotFoundError(f"Database file not found: {target}")
@@ -141,21 +164,30 @@ def migrate_v1_to_v2(
             "dry_run": dry_run,
         }
     if version != "v1":
-        raise MigrationError(f"Database {target} is neither v1 Horon nor v2 Native schema.")
+        raise MigrationError(f"Database {target} is neither valid v1 Horon nor v2 Native schema.")
 
-    # 1. Read & verify source v1 DB strictly read-only
-    src_conn = sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True)
+    # 1. Verify source integrity first
+    chk_conn = sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True)
+    try:
+        ic = chk_conn.execute("PRAGMA integrity_check").fetchone()[0]
+        if ic != "ok":
+            raise MigrationError(f"Source v1 DB failed integrity_check: {ic}")
+    finally:
+        chk_conn.close()
+
+    # 2. Take verified WAL backup FIRST (when not dry_run & create_backup) and read from THAT snapshot
+    backup_path: Path | None = None
+    if create_backup and not dry_run:
+        bk_dir = (backups_dir or (target.parent / "backups")).resolve()
+        backup_path = _take_verified_v1_backup(target, bk_dir)
+    read_source = backup_path if backup_path is not None else target
+
+    src_conn = sqlite3.connect(f"{read_source.as_uri()}?mode=ro", uri=True)
     src_conn.row_factory = sqlite3.Row
     try:
-        integrity = src_conn.execute("PRAGMA integrity_check").fetchone()[0]
-        if integrity != "ok":
-            raise MigrationError(f"Source v1 DB failed integrity_check: {integrity}")
-
         v1_tables = {
             r[0]
-            for r in src_conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
+            for r in src_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         has_meta = "persona_memory_meta" in v1_tables
         has_idem = "persona_memory_idempotency" in v1_tables
@@ -226,28 +258,42 @@ def migrate_v1_to_v2(
             if "cli_audit_log" in v1_tables
             else []
         )
+        v1_seq = 0
+        if "sqlite_sequence" in v1_tables:
+            srow = src_conn.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'concepts'"
+            ).fetchone()
+            if srow and srow["seq"] is not None:
+                v1_seq = int(srow["seq"])
     finally:
         src_conn.close()
 
-    # 2. Take verified pre-migration WAL backup BEFORE creating staging / touching target
-    backup_path: Path | None = None
-    if create_backup and not dry_run:
-        bk_dir = (backups_dir or (target.parent / "backups")).resolve()
-        backup_path = _take_verified_v1_backup(target, bk_dir, expected_concepts=len(concept_rows))
-
-    # 3. Prepare normalized expected records for strict parity verification
+    # 3. Prepare normalized expected records & explicitly track skipped orphans
     valid_ids = {int(c["id"]) for c in concept_rows}
+    skipped: dict[str, int] = {
+        "orphan_aliases": 0,
+        "orphan_tags": 0,
+        "invalid_or_orphan_embeddings": 0,
+        "orphan_transitions": 0,
+        "orphan_idempotency": 0,
+        "unsupported_snapshots": 0,
+    }
+
     tags_by_id: dict[int, set[str]] = {}
     for tr in tag_rows:
         cid = int(tr["concept_id"])
         if cid in valid_ids:
             tags_by_id.setdefault(cid, set()).add(str(tr["tag"]))
+        else:
+            skipped["orphan_tags"] += 1
 
     aliases_by_id: dict[int, set[str]] = {}
     for ar in alias_rows:
         cid = int(ar["concept_id"])
         if cid in valid_ids:
             aliases_by_id.setdefault(cid, set()).add(str(ar["alias"]))
+        else:
+            skipped["orphan_aliases"] += 1
 
     expected_memories: dict[int, dict[str, Any]] = {}
     now = utc_now()
@@ -267,7 +313,8 @@ def migrate_v1_to_v2(
         importance = str(m["importance"]) if (m and m["importance"]) else "medium"
         revision = int(m["revision"]) if m else 1
         archived = int(bool(m["archived"])) if m else 0
-        chash = (str(m["content_hash"]) if (m and m["content_hash"]) else "") or content_hash(name, body, world)
+        # Always recompute canonical content_hash so stale/corrupt v1 hashes cannot survive
+        chash = content_hash(name, body, world)
         created_at = str(c["created_at"] or now)
         updated_at = str((m["updated_at"] if (m and m["updated_at"]) else c["updated_at"]) or now)
 
@@ -299,50 +346,88 @@ def migrate_v1_to_v2(
             "aliases": sorted(alias_set),
         }
 
-    expected_embeddings: dict[int, tuple[str, str, int, bytes, str]] = {}
+    expected_embeddings: dict[int, tuple[str, str, int, bytes, str, str]] = {}
     for er in emb_rows:
         cid = int(er["concept_id"])
         blob = er["embedding"]
         if cid in valid_ids and isinstance(blob, (bytes, bytearray, memoryview)) and len(blob) >= 4:
             raw_b = bytes(blob)
+            rec = expected_memories[cid]
+            dhash = embedding_doc_hash(embedding_document(rec["name"], rec["cue_text"], rec["content"]))
             expected_embeddings[cid] = (
                 str(er["embedding_model"]),
                 _sha256_bytes(raw_b),
                 len(raw_b) // 4,
                 raw_b,
+                dhash,
                 str(er["updated_at"] or now),
             )
+        else:
+            skipped["invalid_or_orphan_embeddings"] += 1
 
-    valid_transitions = [
-        (
-            int(tr["from_concept_id"]),
-            int(tr["to_concept_id"]),
-            float(tr["weight"]),
-            str(tr["last_accessed_at"] or now),
+    valid_transitions: list[tuple[int, int, float, str]] = []
+    seen_trans: set[tuple[int, int]] = set()
+    for tr in trans_rows:
+        fid, tid = int(tr["from_concept_id"]), int(tr["to_concept_id"])
+        if fid in valid_ids and tid in valid_ids and (fid, tid) not in seen_trans:
+            seen_trans.add((fid, tid))
+            valid_transitions.append((fid, tid, float(tr["weight"]), str(tr["last_accessed_at"] or now)))
+        else:
+            skipped["orphan_transitions"] += 1
+
+    valid_snapshots: list[tuple[int, str, str, str | None, int, int, str]] = []
+    seen_snap_keys: set[tuple[int, str]] = set()
+    for sr in snap_rows:
+        cid = int(sr["concept_id"])
+        fld = str(sr["field"])
+        if fld not in ("content", "when_to_read") or (cid, fld) in seen_snap_keys:
+            skipped["unsupported_snapshots"] += 1
+            continue
+        seen_snap_keys.add((cid, fld))
+        base_rev = expected_memories[cid]["revision"] if cid in expected_memories else 1
+        valid_snapshots.append(
+            (
+                cid,
+                str(sr["concept_name"]),
+                fld,
+                sr["original_value"],
+                int(sr["is_creation"]),
+                base_rev,
+                str(sr["created_at"] or now),
+            )
         )
-        for tr in trans_rows
-        if int(tr["from_concept_id"]) in valid_ids and int(tr["to_concept_id"]) in valid_ids
+
+    valid_idem: list[tuple[str, int, str]] = []
+    for ir in idem_rows:
+        cid = int(ir["concept_id"])
+        if cid in valid_ids:
+            valid_idem.append((str(ir["idempotency_key"]), cid, str(ir["created_at"] or now)))
+        else:
+            skipped["orphan_idempotency"] += 1
+
+    # Preserve strict high-water mark so deleted IDs referenced by snapshots/audit can never collide
+    ref_ids = [
+        v1_seq,
+        *(valid_ids or [0]),
+        *(int(s[0]) for s in valid_snapshots),
+        *(int(a["concept_id"]) for a in audit_rows if a["concept_id"] is not None),
     ]
-    valid_idem = [
-        (str(ir["idempotency_key"]), int(ir["concept_id"]), str(ir["created_at"] or now))
-        for ir in idem_rows
-        if int(ir["concept_id"]) in valid_ids
-    ]
+    high_water_id = max(ref_ids) if ref_ids else 0
 
     # 4. Build staging v2 DB & verify 100% lossless parity
-    staging = target.with_name(f"{target.name}.v2.staging.{os.getpid()}")
+    staging = target.with_name(f"{target.name}.v2.staging.{os.getpid()}.{secrets.token_hex(3)}")
     for p in (staging, Path(f"{staging}-wal"), Path(f"{staging}-shm")):
         p.unlink(missing_ok=True)
 
     counts: dict[str, int] = {}
     try:
-        dst_conn = sqlite3.connect(str(staging))
+        dst_conn = sqlite3.connect(str(staging), isolation_level=None)
         dst_conn.row_factory = sqlite3.Row
         try:
             apply_sqlite_pragmas(dst_conn)
             dst_conn.executescript(NATIVE_SCHEMA_SQL)
 
-            with dst_conn:
+            with begin_immediate(dst_conn):
                 for cid in sorted(expected_memories):
                     rec = expected_memories[cid]
                     dst_conn.execute(
@@ -376,12 +461,12 @@ def migrate_v1_to_v2(
                     )
                     for alias in rec["aliases"]:
                         dst_conn.execute(
-                            "INSERT OR IGNORE INTO memory_aliases (alias, memory_id, is_primary) VALUES (?, ?, ?)",
+                            "INSERT INTO memory_aliases (alias, memory_id, is_primary) VALUES (?, ?, ?)",
                             (alias, cid, 1 if alias == rec["name"] else 0),
                         )
                     for tag in rec["tags"]:
                         dst_conn.execute(
-                            "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+                            "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)",
                             (cid, tag),
                         )
                     sec_aliases = " ".join(a for a in rec["aliases"] if a != rec["name"])
@@ -397,42 +482,32 @@ def migrate_v1_to_v2(
                         ),
                     )
 
-                for cid, (model_id, _sha, dims, raw_b, emb_upd) in expected_embeddings.items():
+                for cid, (model_id, _sha, dims, raw_b, dhash, emb_upd) in expected_embeddings.items():
                     dst_conn.execute(
                         "INSERT INTO memory_embeddings "
-                        "(memory_id, embedding, embedding_model, dimensions, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (cid, raw_b, model_id, dims, emb_upd),
+                        "(memory_id, embedding, embedding_model, dimensions, embedding_doc_hash, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (cid, raw_b, model_id, dims, dhash, emb_upd),
                     )
 
                 for from_id, to_id, weight, ts in valid_transitions:
                     dst_conn.execute(
-                        "INSERT OR IGNORE INTO memory_transitions "
+                        "INSERT INTO memory_transitions "
                         "(from_memory_id, to_memory_id, weight, last_accessed_at) VALUES (?, ?, ?, ?)",
                         (from_id, to_id, weight, ts),
                     )
 
-                for sr in snap_rows:
-                    cid = int(sr["concept_id"])
-                    base_rev = expected_memories[cid]["revision"] if cid in expected_memories else 1
+                for cid, cname, fld, orig_val, is_cr, base_rev, cts in valid_snapshots:
                     dst_conn.execute(
-                        "INSERT OR IGNORE INTO memory_snapshots "
+                        "INSERT INTO memory_snapshots "
                         "(memory_id, memory_name, field, original_value, is_creation, base_revision, created_at) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            cid,
-                            str(sr["concept_name"]),
-                            str(sr["field"]),
-                            sr["original_value"],
-                            int(sr["is_creation"]),
-                            base_rev,
-                            str(sr["created_at"] or now),
-                        ),
+                        (cid, cname, fld, orig_val, is_cr, base_rev, cts),
                     )
 
                 for ikey, cid, cts in valid_idem:
                     dst_conn.execute(
-                        "INSERT OR IGNORE INTO memory_idempotency (idempotency_key, memory_id, created_at) "
+                        "INSERT INTO memory_idempotency (idempotency_key, memory_id, created_at) "
                         "VALUES (?, ?, ?)",
                         (ikey, cid, cts),
                     )
@@ -466,6 +541,13 @@ def migrate_v1_to_v2(
                     "INSERT OR IGNORE INTO memory_kv (key, value) VALUES ('boot_revision', '1')"
                 )
                 dst_conn.execute(
+                    "INSERT OR IGNORE INTO memory_kv (key, value) VALUES ('db_uuid', ?)",
+                    (uuid.uuid4().hex,),
+                )
+                dst_conn.execute(
+                    "INSERT OR REPLACE INTO memory_kv (key, value) VALUES ('db_generation', '1')"
+                )
+                dst_conn.execute(
                     "INSERT OR REPLACE INTO memory_kv (key, value) VALUES ('migrated_from_v1_at', ?)",
                     (now,),
                 )
@@ -486,12 +568,11 @@ def migrate_v1_to_v2(
                         ),
                     )
 
-                if valid_ids:
-                    max_id = max(valid_ids)
+                if high_water_id > 0:
                     dst_conn.execute("DELETE FROM sqlite_sequence WHERE name = 'memories'")
                     dst_conn.execute(
                         "INSERT INTO sqlite_sequence (name, seq) VALUES ('memories', ?)",
-                        (max_id,),
+                        (high_water_id,),
                     )
 
             # 5. Deep verification on staging DB BEFORE touching target
@@ -539,8 +620,17 @@ def migrate_v1_to_v2(
                         raise MigrationError(f"Embedding parity mismatch on memory #{cid}")
 
             fts_cnt = int(dst_conn.execute("SELECT COUNT(*) FROM memory_fts").fetchone()[0])
+            trans_cnt = int(dst_conn.execute("SELECT COUNT(*) FROM memory_transitions").fetchone()[0])
+            snap_cnt = int(dst_conn.execute("SELECT COUNT(*) FROM memory_snapshots").fetchone()[0])
+            idem_cnt = int(dst_conn.execute("SELECT COUNT(*) FROM memory_idempotency").fetchone()[0])
             if fts_cnt != len(expected_memories):
                 raise MigrationError(f"FTS5 row count mismatch: {fts_cnt} != {len(expected_memories)}")
+            if trans_cnt != len(valid_transitions):
+                raise MigrationError(f"Transition count mismatch: {trans_cnt} != {len(valid_transitions)}")
+            if snap_cnt != len(valid_snapshots):
+                raise MigrationError(f"Snapshot count mismatch: {snap_cnt} != {len(valid_snapshots)}")
+            if idem_cnt != len(valid_idem):
+                raise MigrationError(f"Idempotency count mismatch: {idem_cnt} != {len(valid_idem)}")
 
             counts = {
                 "memories": len(expected_memories),
@@ -548,11 +638,12 @@ def migrate_v1_to_v2(
                 "tags": int(dst_conn.execute("SELECT COUNT(*) FROM memory_tags").fetchone()[0]),
                 "fts_rows": fts_cnt,
                 "embeddings": len(actual_embs),
-                "transitions": int(dst_conn.execute("SELECT COUNT(*) FROM memory_transitions").fetchone()[0]),
-                "snapshots": int(dst_conn.execute("SELECT COUNT(*) FROM memory_snapshots").fetchone()[0]),
-                "idempotency": int(dst_conn.execute("SELECT COUNT(*) FROM memory_idempotency").fetchone()[0]),
+                "transitions": trans_cnt,
+                "snapshots": snap_cnt,
+                "idempotency": idem_cnt,
                 "sessions": int(dst_conn.execute("SELECT COUNT(*) FROM memory_sessions").fetchone()[0]),
                 "audit_log": int(dst_conn.execute("SELECT COUNT(*) FROM memory_audit_log").fetchone()[0]),
+                "high_water_id": high_water_id,
             }
         finally:
             dst_conn.close()
@@ -565,26 +656,38 @@ def migrate_v1_to_v2(
                 "dry_run": True,
                 "verified": True,
                 "counts": counts,
+                "skipped": skipped,
             }
 
-        # 6. Safely flush WAL on both staging and target before atomic file swap
-        _flush_to_single_file(staging)
-        _flush_to_single_file(target)
+        # 6. Strictly flush WAL (`busy == 0` & `journal_mode == delete`) before atomic swap
+        _flush_to_single_file(staging, label="staging v2 DB")
+        _flush_to_single_file(target, label="target v1 DB")
 
         os.replace(staging, target)
-        # Clean any stray WAL/SHM files left by other readers before re-enabling WAL
-        for suffix in ("-wal", "-shm"):
-            Path(f"{target}{suffix}").unlink(missing_ok=True)
 
-        # Re-open live file, enable WAL, and run final integrity check
-        final_conn = sqlite3.connect(str(target))
+        # Re-open live file, enable WAL, and verify integrity (auto-restore from backup if anything fails)
         try:
-            apply_sqlite_pragmas(final_conn)
-            final_ic = final_conn.execute("PRAGMA integrity_check").fetchone()[0]
-            if final_ic != "ok":
-                raise MigrationError(f"Post-swap live DB failed integrity_check: {final_ic}")
-        finally:
-            final_conn.close()
+            final_conn = sqlite3.connect(str(target), isolation_level=None)
+            try:
+                apply_sqlite_pragmas(final_conn)
+                final_ic = final_conn.execute("PRAGMA integrity_check").fetchone()[0]
+                if final_ic != "ok":
+                    raise MigrationError(f"Post-swap live DB failed integrity_check: {final_ic}")
+            finally:
+                final_conn.close()
+        except Exception:
+            if backup_path is not None and backup_path.is_file():
+                try:
+                    bk_src = sqlite3.connect(f"{backup_path.as_uri()}?mode=ro", uri=True)
+                    bk_dst = sqlite3.connect(str(target), isolation_level=None)
+                    try:
+                        bk_src.backup(bk_dst)
+                    finally:
+                        bk_dst.close()
+                        bk_src.close()
+                except Exception:
+                    pass
+            raise
 
         return {
             "ok": True,
@@ -594,7 +697,40 @@ def migrate_v1_to_v2(
             "dry_run": False,
             "verified": True,
             "counts": counts,
+            "skipped": skipped,
         }
     finally:
         for p in (staging, Path(f"{staging}-wal"), Path(f"{staging}-shm")):
             p.unlink(missing_ok=True)
+
+
+def migrate_v1_to_v2(
+    db_path: Path,
+    *,
+    backups_dir: Path | None = None,
+    default_world: str = "daily",
+    default_host: str = "antigravity",
+    create_backup: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Migrate a v1 Horon-based SQLite DB into the v2 Native Persona Memory schema."""
+    target = Path(db_path).resolve()
+    if dry_run:
+        return _migrate_v1_to_v2_locked(
+            target,
+            backups_dir=backups_dir,
+            default_world=default_world,
+            default_host=default_host,
+            create_backup=False,
+            dry_run=True,
+        )
+    lock_file = target.parent / ".db.maintenance.lock"
+    with interprocess_file_lock(lock_file, timeout_sec=30.0):
+        return _migrate_v1_to_v2_locked(
+            target,
+            backups_dir=backups_dir,
+            default_world=default_world,
+            default_host=default_host,
+            create_backup=create_backup,
+            dry_run=False,
+        )

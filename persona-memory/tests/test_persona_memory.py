@@ -18,7 +18,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
-from persona_memory.bridge import PersonaMemoryBridge
+from persona_memory.bridge import TECH_NOISE_RE, PersonaMemoryBridge
 from persona_memory.config import ProfileConfig, default_models_root, save_profile_to_registry, validate_profile_id
 from persona_memory.migrator import detect_db_schema_version, migrate_v1_to_v2
 from persona_memory.native_store import ENGINE_NAME, SCHEMA_VERSION, OfflinePolicyError, embedding_to_blob
@@ -33,8 +33,11 @@ class PersonaMemoryTestSuite(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="pm_test_")
         self.home = Path(self._tmp.name)
         self.models_root = default_models_root()
+        self._orig_profiles_env = os.environ.pop("PERSONA_MEMORY_PROFILES_FILE", None)
 
     def tearDown(self) -> None:
+        if self._orig_profiles_env is not None:
+            os.environ["PERSONA_MEMORY_PROFILES_FILE"] = self._orig_profiles_env
         self._tmp.cleanup()
 
     def _make_profile(
@@ -108,16 +111,17 @@ class PersonaMemoryTestSuite(unittest.TestCase):
                     return orig_embed(*args, **kwargs)
 
                 with mock.patch.object(b_onnx.embedder, "embed", side_effect=_counting_embed):
+                    # W1 regression: normal write (force=False) MUST compute embedding strictly ONCE!
                     ro = b_onnx.memory_remember(
                         "antigravity:net_onnx:s1",
                         name="本地向量零外发测试",
                         content="只在本机 CPU ONNX 计算向量",
                         when_to_read="验证本机 Qwen3 ONNX 嵌入不会发起任何联网请求",
-                        force=True,
+                        force=False,
                     )
                     self.assertTrue(ro["ok"])
                     self.assertTrue(ro["embedded"])
-                    self.assertEqual(call_count, 1, "memory_remember must compute embedding strictly ONCE")
+                    self.assertEqual(call_count, 1, "memory_remember(force=False) must compute embedding strictly ONCE")
 
                     call_count = 0
                     b_onnx.memory_revise(
@@ -522,6 +526,7 @@ class PersonaMemoryTestSuite(unittest.TestCase):
     # 7. MCP 2.3 Stdio E2E Test (including `_meta` session ID and `isError: true`)
     def test_mcp_stdio_e2e_protocol(self) -> None:
         env = dict(os.environ)
+        env.pop("PERSONA_MEMORY_PROFILES_FILE", None)
         env["PERSONA_MEMORY_HOME"] = str(self.home)
         env["PERSONA_MEMORY_MODEL_DIR"] = str(self.models_root)
         env["PYTHONUTF8"] = "1"
@@ -1009,6 +1014,226 @@ class PersonaMemoryTestSuite(unittest.TestCase):
         reb = bridge.rebuild_fts()
         self.assertTrue(reb["ok"])
         self.assertEqual(reb["indexed"], 1)
+
+    # 11. v2.0.1 Data Safety: CAS Purge Interleave (B1), Read-only v1 status (B2), Staging Restore (B3),
+    #     Stale Embedding Clear (W2), Whitespace Boot Bypass & Creation Rollback Guard (W4), High-Water Sequence (W6)
+    def test_v201_data_safety_cas_staging_restore_boot_guard_and_high_water(self) -> None:
+        # B1: Concurrent revise vs purge MUST NOT resurrect purged memory or leave orphan snapshots/audit
+        prof = self._make_profile("v201_safety", mode="offline")
+        bridge = PersonaMemoryBridge(prof)
+        bridge.ensure_initialized()
+        sid = "antigravity:v201_safety:s1"
+        m = bridge.memory_remember(
+            sid,
+            name="并发清除竞态测试",
+            content="敏感原文绝不应被复活。",
+            when_to_read="测试并发竞态",
+        )
+        bridge.approve_review(m["id"], expected_revision=1)
+
+        # Simulate a second process purging m["id"] right after process A read it (before process A writes)
+        orig_read = bridge._open_store
+        purged_mid_flight = False
+
+        class _InterceptStore:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return self._inner.__exit__(*a)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def read_memory_record(self, *args, **kwargs):
+                nonlocal purged_mid_flight
+                rec = self._inner.read_memory_record(*args, **kwargs)
+                if not purged_mid_flight:
+                    purged_mid_flight = True
+                    # External connection purges the record before revise enters BEGIN IMMEDIATE
+                    ext_b = PersonaMemoryBridge(prof)
+                    ext_b.purge_memory(m["id"], confirm_name="并发清除竞态测试", expected_revision=1)
+                return rec
+
+        with mock.patch.object(bridge, "_open_store", side_effect=lambda *a, **kw: _InterceptStore(orig_read(*a, **kw))):
+            with self.assertRaises(ValueError) as ctx:
+                bridge.memory_revise(sid, id_or_name=m["id"], new_content="离线滞后修订")
+            self.assertIn("Revision conflict", str(ctx.exception))
+
+        # Confirm ZERO snapshots, ZERO audit logs, ZERO memories survived
+        conn = sqlite3.connect(str(prof.db_path))
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM memories WHERE id = ?", (m["id"],)).fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM memory_snapshots WHERE memory_id = ?", (m["id"],)).fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM memory_audit_log WHERE memory_id = ?", (m["id"],)).fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        # B3: Staging-first restore rejects stub concepts(id) backup WITHOUT damaging live DB
+        m_live = bridge.memory_remember(
+            sid,
+            name="完好主库记录",
+            content="损坏备份恢复失败后我必须完好无损。",
+            when_to_read="验证恢复失败不伤主库",
+        )
+        bad_bk = self.home / "stub_concepts.db"
+        bconn = sqlite3.connect(str(bad_bk))
+        try:
+            bconn.execute("CREATE TABLE concepts(id INTEGER PRIMARY KEY)")
+            bconn.commit()
+        finally:
+            bconn.close()
+        with self.assertRaises(ValueError):
+            bridge.restore_db(bad_bk)
+        still_ok = bridge.memory_read(sid, ids_or_names=[m_live["id"]])["memories"][0]
+        self.assertEqual(still_ok["name"], "完好主库记录")
+
+        # W2: Offline revision deletes stale vector from memory_embeddings
+        conn = sqlite3.connect(str(prof.db_path))
+        try:
+            conn.execute(
+                "INSERT INTO memory_embeddings (memory_id, embedding, embedding_model, dimensions, embedding_doc_hash, updated_at) "
+                "VALUES (?, ?, 'local:qwen3-embedding-0.6b-int8', 4, 'oldhash', '2026-12-17T00:00:00+00:00')",
+                (m_live["id"], embedding_to_blob([0.5, 0.5, 0.5, 0.5])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        bridge.memory_revise(sid, id_or_name=m_live["id"], expected_revision=1, append="离线补充新内容")
+        conn = sqlite3.connect(str(prof.db_path))
+        try:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM memory_embeddings WHERE memory_id = ?", (m_live["id"],)).fetchone()[0],
+                0,
+            )
+        finally:
+            conn.close()
+
+        # W4: Whitespace ' boot ' tag removal AND creation-snapshot rollback blocked by protect_boot_anchors
+        p_guard = self._make_profile("v201_boot_guard", mode="offline", protect_boot_anchors=True)
+        b_guard = PersonaMemoryBridge(p_guard)
+        b_guard.ensure_initialized()
+        mb = b_guard.memory_remember(
+            "antigravity:v201_boot_guard:s1",
+            name="受保护锚点",
+            content="不可绕过移除。",
+            when_to_read="测试保护",
+            boot=True,
+        )
+        with self.assertRaises(ValueError):
+            b_guard.memory_revise("antigravity:v201_boot_guard:s1", id_or_name=mb["id"], remove_tags=[" boot "])
+        with self.assertRaises(ValueError):
+            b_guard.rollback_review(mb["id"], expected_revision=1)
+
+        # B2 + W6: Read-only status() on v1 DB does NOT auto-migrate; migration preserves high-water sequence above deleted snapshots
+        p_v1 = self._make_profile("v201_v1_ro", mode="offline")
+        p_v1.profile_dir.mkdir(parents=True, exist_ok=True)
+        v1c = sqlite3.connect(str(p_v1.db_path))
+        try:
+            v1c.executescript(
+                """
+                CREATE TABLE concepts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+                    content TEXT, when_to_read TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, concept_id INTEGER NOT NULL, concept_name TEXT NOT NULL,
+                    field TEXT NOT NULL, original_value TEXT, is_creation INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+                );
+                INSERT INTO concepts (id, name, content, when_to_read, created_at, updated_at)
+                    VALUES (5, '旧记录', '内容', '书腰', '2026-12-16T00:00:00+00:00', '2026-12-16T00:00:00+00:00');
+                INSERT INTO snapshots (concept_id, concept_name, field, original_value, is_creation, created_at)
+                    VALUES (50, '已删历史记录', 'content', '旧正文', 0, '2026-12-16T00:00:00+00:00');
+                """
+            )
+            v1c.commit()
+        finally:
+            v1c.close()
+
+        b_v1 = PersonaMemoryBridge(p_v1)
+        st_ro = b_v1.status()
+        self.assertEqual(st_ro["schema_version"], 1)
+        self.assertTrue(st_ro["needs_migration"])
+        self.assertEqual(detect_db_schema_version(p_v1.db_path), "v1")
+
+        mig = b_v1.migrate_v1_to_v2(dry_run=False)
+        self.assertGreaterEqual(mig["counts"]["high_water_id"], 50)
+        created_after = b_v1.memory_remember(
+            "antigravity:v201_v1_ro:s1",
+            name="高水位之后新建",
+            content="ID 必须大于已删快照的 50。",
+            when_to_read="测试高水位序列",
+            force=True,
+        )
+        self.assertGreater(created_after["id"], 50)
+
+    # 12. v2.0.1 Search & Backup Regressions: Pre-filter Top-K (W8), Single-Char CJK (W9), CJK-ASCII Tech Regex (W10), Unique Backups (W7)
+    def test_v201_prefilter_single_char_tech_regex_and_unique_backups(self) -> None:
+        prof = self._make_profile("v201_search", mode="offline")
+        bridge = PersonaMemoryBridge(prof)
+        bridge.ensure_initialized()
+        sid = "antigravity:v201_search:s1"
+
+        # W8: 2 older daily memories + 65 newer work memories -> world='daily' must STILL return both daily memories!
+        d1 = bridge.memory_remember(
+            sid,
+            name="早年日常小事甲",
+            content="一起在湖边喝热茶聊天，小猫喜欢喝水。",
+            when_to_read="聊到日常喝茶和小猫时打开",
+            world="daily",
+            force=True,
+        )
+        d2 = bridge.memory_remember(
+            sid,
+            name="早年日常小事乙",
+            content="冬天出门记得带围巾和暖宝宝。",
+            when_to_read="冬天出门保暖提醒时打开",
+            world="daily",
+            force=True,
+        )
+        for i in range(65):
+            bridge.memory_remember(
+                sid,
+                name=f"工作记录-{i}",
+                content=f"这是第 {i} 条工作日志，排查接口配置与脚本。",
+                when_to_read=f"工作排查日志 {i}",
+                world="work",
+                force=True,
+            )
+
+        res_daily = bridge.memory_search(sid, query="", mode="keyword", world="daily", limit=8)
+        found_ids = {r["id"] for r in res_daily["results"]}
+        self.assertEqual(found_ids, {d1["id"], d2["id"]})
+
+        # W9: Single-character CJK search must still match multi-char entries even after a standalone 1-char entry exists
+        cat1 = bridge.memory_search(sid, query="猫", mode="keyword", world="daily", limit=8)
+        self.assertIn(d1["id"], {r["id"] for r in cat1["results"]})
+        d_cat = bridge.memory_remember(
+            sid,
+            name="猫",
+            content="独立单字标题测试。",
+            when_to_read="测试单字标题",
+            world="daily",
+            force=True,
+        )
+        cat2 = bridge.memory_search(sid, query="猫", mode="keyword", world="daily", limit=8)
+        cat2_ids = {r["id"] for r in cat2["results"]}
+        self.assertIn(d_cat["id"], cat2_ids)
+        self.assertIn(d1["id"], cat2_ids)
+
+        # W10: CJK-adjacent ASCII tech keyword must match TECH_NOISE_RE
+        self.assertIsNotNone(TECH_NOISE_RE.search("修一下SQLite的锁"))
+        self.assertIsNotNone(TECH_NOISE_RE.search("看看Python报错"))
+
+        # W7: Two rapid backups within the same second produce distinct files
+        bk1 = bridge.backup_db()
+        bk2 = bridge.backup_db()
+        self.assertNotEqual(bk1["backup_path"], bk2["backup_path"])
+        self.assertTrue(Path(bk1["backup_path"]).is_file())
+        self.assertTrue(Path(bk2["backup_path"]).is_file())
 
 
 if __name__ == "__main__":

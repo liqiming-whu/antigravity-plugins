@@ -4,11 +4,13 @@ const state = {
   csrfToken: "",
   profiles: [],
   activeProfileId: null,
+  profileEpoch: 0,
   activeTab: "memories",
   profileAbort: null,
   memories: [],
   searchModeActive: false,
   selectedDetail: null,
+  selectedProfileId: null,
   graphData: { nodes: [], links: [] },
   graphSim: null,
 };
@@ -69,9 +71,13 @@ async function apiFetch(url, { method = "GET", body = null, signal = null } = {}
   return data;
 }
 
+function profileApiFor(profileId, suffix) {
+  if (!profileId) throw new Error("尚未选择角色");
+  return `/ai/${encodeURIComponent(profileId)}/api${suffix}`;
+}
+
 function profileApi(suffix) {
-  if (!state.activeProfileId) throw new Error("尚未选择角色");
-  return `/ai/${encodeURIComponent(state.activeProfileId)}/api${suffix}`;
+  return profileApiFor(state.activeProfileId, suffix);
 }
 
 // ── Profile Switching (Strict isolation: abort inflight & clear UI) ─────────
@@ -93,6 +99,7 @@ function renderProfilePills() {
 }
 
 function resetProfileViewState() {
+  state.profileEpoch += 1;
   if (state.profileAbort) {
     state.profileAbort.abort();
   }
@@ -100,6 +107,7 @@ function resetProfileViewState() {
   state.memories = [];
   state.searchModeActive = false;
   state.selectedDetail = null;
+  state.selectedProfileId = null;
   state.graphData = { nodes: [], links: [] };
   stopGraphLoop();
 
@@ -123,16 +131,19 @@ async function selectProfile(profileId) {
 
 async function reloadActiveProfile() {
   if (!state.activeProfileId) return;
+  const reqProfile = state.activeProfileId;
+  const epoch = state.profileEpoch;
   const signal = state.profileAbort?.signal;
   try {
-    const st = await apiFetch(profileApi("/status"), { signal });
+    const st = await apiFetch(profileApiFor(reqProfile, "/status"), { signal });
+    if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
     renderStats(st);
     const pIdx = state.profiles.findIndex((p) => p.profile_id === st.profile_id);
     if (pIdx >= 0) {
       state.profiles[pIdx] = st;
       renderProfilePills();
     }
-    await loadCurrentTab(signal);
+    await loadCurrentTab(signal, epoch);
   } catch (err) {
     if (err.name === "AbortError") return;
     showToast(err.message, true);
@@ -154,22 +165,22 @@ function renderStats(st) {
   $("statHealth").textContent = `${(st.journal_mode || "-").toUpperCase()} · ${st.integrity || "-"} · 备份 ${st.backups_count ?? 0}`;
 }
 
-async function loadCurrentTab(signal = state.profileAbort?.signal) {
+async function loadCurrentTab(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
   if (!state.activeProfileId) return;
   if (state.activeTab === "memories") {
     if (state.searchModeActive && $("searchInput").value.trim()) {
-      await runSearch(signal);
+      await runSearch(signal, epoch);
     } else {
-      await loadMemories(signal);
+      await loadMemories(signal, epoch);
     }
   } else if (state.activeTab === "graph") {
-    await loadGraph(signal);
+    await loadGraph(signal, epoch);
   } else if (state.activeTab === "reviews") {
-    await loadReviews(signal);
+    await loadReviews(signal, epoch);
   } else if (state.activeTab === "conflicts") {
-    await loadConflicts(signal);
+    await loadConflicts(signal, epoch);
   } else if (state.activeTab === "backups") {
-    await loadBackups(signal);
+    await loadBackups(signal, epoch);
   }
 }
 
@@ -191,26 +202,29 @@ function populateWorldFilter(worlds) {
   }
 }
 
-async function loadMemories(signal) {
+async function loadMemories(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
   const params = new URLSearchParams();
   if ($("filterWorld").value) params.set("world", $("filterWorld").value);
   if ($("filterKind").value) params.set("kind", $("filterKind").value);
   if ($("filterArchived").checked) params.set("include_archived", "true");
   params.set("limit", "250");
 
-  const data = await apiFetch(profileApi(`/memories?${params.toString()}`), { signal });
+  const data = await apiFetch(profileApiFor(reqProfile, `/memories?${params.toString()}`), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
   populateWorldFilter(data.facets?.worlds);
   state.memories = data.items || [];
   $("searchBanner").classList.add("hidden");
   renderMemoryCards(state.memories, false);
 }
 
-async function runSearch(signal) {
+async function runSearch(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
   const q = $("searchInput").value.trim();
   if (!q) {
     state.searchModeActive = false;
     $("btnClearSearch").classList.add("hidden");
-    return loadMemories(signal);
+    return loadMemories(signal, epoch);
   }
   state.searchModeActive = true;
   $("btnClearSearch").classList.remove("hidden");
@@ -224,7 +238,8 @@ async function runSearch(signal) {
   if ($("filterKind").value) params.set("kind", $("filterKind").value);
   if ($("filterArchived").checked) params.set("include_archived", "true");
 
-  const data = await apiFetch(profileApi(`/search?${params.toString()}`), { signal });
+  const data = await apiFetch(profileApiFor(reqProfile, `/search?${params.toString()}`), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
   const banner = $("searchBanner");
   banner.textContent = `检索「${data.query}」· 模式：${data.mode}（语义引擎：${data.used_semantic ? "已启用" : "未启用"}）· 命中 ${(data.results || []).length} 条`;
   banner.classList.remove("hidden");
@@ -292,10 +307,14 @@ function renderMemoryCards(items, isSearch) {
 // ── Right Detail Drawer (Edit + Relations + Hard Purge) ─────────────────────
 
 async function openDetail(conceptId) {
+  const reqProfile = state.activeProfileId;
+  const epoch = state.profileEpoch;
   const signal = state.profileAbort?.signal;
   try {
-    const data = await apiFetch(profileApi(`/memories/${conceptId}`), { signal });
+    const data = await apiFetch(profileApiFor(reqProfile, `/memories/${conceptId}`), { signal });
+    if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
     state.selectedDetail = data;
+    state.selectedProfileId = reqProfile;
     renderDetailDrawer(data);
   } catch (err) {
     if (err.name === "AbortError") return;
@@ -350,6 +369,11 @@ function renderDetailDrawer(data) {
 async function handleSaveEdit(evt) {
   evt.preventDefault();
   if (!state.selectedDetail?.focal) return;
+  const boundProfile = state.selectedProfileId;
+  if (!boundProfile || boundProfile !== state.activeProfileId) {
+    showToast("当前角色已切换，请重新打开记忆详情后再保存", true);
+    return;
+  }
   const f = state.selectedDetail.focal;
   const meta = f.meta || {};
   const payload = {
@@ -365,7 +389,7 @@ async function handleSaveEdit(evt) {
     new_content: $("editContent").value.trim(),
   };
   try {
-    await apiFetch(profileApi(`/memories/${f.id}`), { method: "PATCH", body: payload });
+    await apiFetch(profileApiFor(boundProfile, `/memories/${f.id}`), { method: "PATCH", body: payload });
     showToast("记忆已保存修订");
     await reloadActiveProfile();
     await openDetail(f.id);
@@ -376,6 +400,11 @@ async function handleSaveEdit(evt) {
 
 async function handlePurgeMemory() {
   if (!state.selectedDetail?.focal) return;
+  const boundProfile = state.selectedProfileId;
+  if (!boundProfile || boundProfile !== state.activeProfileId) {
+    showToast("当前角色已切换，已阻止跨角色清除操作", true);
+    return;
+  }
   const f = state.selectedDetail.focal;
   const confirmName = $("purgeConfirmInput").value.trim();
   if (confirmName !== f.name) {
@@ -383,12 +412,13 @@ async function handlePurgeMemory() {
     return;
   }
   try {
-    const res = await apiFetch(profileApi(`/memories/${f.id}/purge`), {
+    const res = await apiFetch(profileApiFor(boundProfile, `/memories/${f.id}/purge`), {
       method: "POST",
       body: { confirm_name: confirmName, expected_revision: f.meta?.revision ?? 1 },
     });
-    showToast(`已彻底清除「${res.purged_name}」`);
+    showToast(`已彻底清除「${res.purged_name}」${res.backup_notice ? `（${res.backup_notice}）` : ""}`);
     state.selectedDetail = null;
+    state.selectedProfileId = null;
     $("detailDrawer").classList.add("hidden");
     await reloadActiveProfile();
   } catch (err) {
@@ -420,12 +450,19 @@ async function handleCreateMemory(evt) {
     content: $("newContent").value.trim(),
     source: "manual",
   };
+  const boundProfile = state.activeProfileId;
   try {
-    const res = await apiFetch(profileApi("/memories"), { method: "POST", body: payload });
+    const res = await apiFetch(profileApiFor(boundProfile, "/memories"), { method: "POST", body: payload });
+    if (res.action === "duplicate_suspected") {
+      // Preserve form draft when suspected duplicate is returned so the user never loses edits
+      const cands = (res.candidates || []).map((c) => `#${c.id} ${c.name}`).join("、");
+      showToast(`检测到高度相似记忆（${cands || res.reason}），已保留草稿供继续修改或直接修订原条目`, true);
+      return;
+    }
     $("createDialog").close();
     $("createMemoryForm").reset();
     $("newWorld").value = "daily";
-    showToast(res.action === "created" ? `已写入新记忆 #${res.id}` : `检测到相似/重复记忆（${res.action}）`);
+    showToast(res.action === "created" ? `已写入新记忆 #${res.id}` : `检测到完全重复记忆（${res.action}）`);
     await reloadActiveProfile();
     if (res.id) await openDetail(res.id);
   } catch (err) {
@@ -442,9 +479,11 @@ function stopGraphLoop() {
   }
 }
 
-async function loadGraph(signal) {
+async function loadGraph(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
   const inc = $("graphArchived").checked ? "true" : "false";
-  const data = await apiFetch(profileApi(`/graph?include_archived=${inc}`), { signal });
+  const data = await apiFetch(profileApiFor(reqProfile, `/graph?include_archived=${inc}`), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
   state.graphData = data;
   initGraphCanvas(data);
 }
@@ -678,8 +717,12 @@ function initGraphCanvas(data) {
 
 // ── Tab 3: Reviews ──────────────────────────────────────────────────────────
 
-async function loadReviews(signal) {
-  const data = await apiFetch(profileApi("/reviews"), { signal });
+async function loadReviews(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
+  const data = await apiFetch(profileApiFor(reqProfile, "/reviews"), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
+  const ownerProfile = data.profile_id || reqProfile;
+  if (ownerProfile !== state.activeProfileId) return;
   const container = $("reviewList");
   clearEl(container);
   const items = data.items || [];
@@ -696,7 +739,7 @@ async function loadReviews(signal) {
       el(
         "p",
         "muted",
-        `${item.is_creation ? "新建记忆" : "修订记忆"} · rev ${item.revision} · ${item.world || "daily"} · ${formatTime(item.created_at)}`
+        `${item.is_creation ? "新建记忆（回滚将删除整条记忆）" : "修订记忆"} · rev ${item.revision} · ${item.world || "daily"} · ${formatTime(item.created_at)}`
       )
     );
     head.appendChild(titleWrap);
@@ -705,8 +748,12 @@ async function loadReviews(signal) {
     const btnApprove = el("button", "btn btn-good btn-sm", "批准修改");
     btnApprove.type = "button";
     btnApprove.addEventListener("click", async () => {
+      if (ownerProfile !== state.activeProfileId) {
+        showToast("角色已切换，已阻止跨角色审批操作", true);
+        return;
+      }
       try {
-        await apiFetch(profileApi(`/reviews/${item.concept_id}/approve`), {
+        await apiFetch(profileApiFor(ownerProfile, `/reviews/${item.concept_id}/approve`), {
           method: "POST",
           body: { expected_revision: item.revision },
         });
@@ -716,11 +763,25 @@ async function loadReviews(signal) {
         showToast(err.message, true);
       }
     });
-    const btnRollback = el("button", "btn btn-danger btn-sm", "回滚快照");
+    const btnRollback = el(
+      "button",
+      "btn btn-danger btn-sm",
+      item.is_creation ? "回滚(删除新建)" : "回滚快照"
+    );
     btnRollback.type = "button";
     btnRollback.addEventListener("click", async () => {
+      if (ownerProfile !== state.activeProfileId) {
+        showToast("角色已切换，已阻止跨角色回滚操作", true);
+        return;
+      }
+      if (
+        item.is_creation &&
+        !window.confirm(`确认回滚新建记忆 #${item.concept_id}「${item.concept_name}」？这会删除整条新建记忆。`)
+      ) {
+        return;
+      }
       try {
-        await apiFetch(profileApi(`/reviews/${item.concept_id}/rollback`), {
+        await apiFetch(profileApiFor(ownerProfile, `/reviews/${item.concept_id}/rollback`), {
           method: "POST",
           body: { expected_revision: item.revision },
         });
@@ -754,9 +815,11 @@ const CONFLICT_LABELS = {
   name_alias_collision: "标题/别名撞车",
 };
 
-async function loadConflicts(signal) {
+async function loadConflicts(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
   const threshold = Number($("conflictThreshold").value) || 0.82;
-  const data = await apiFetch(profileApi(`/conflicts?sim_threshold=${threshold}`), { signal });
+  const data = await apiFetch(profileApiFor(reqProfile, `/conflicts?sim_threshold=${threshold}`), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
 
   const hyg = data.hygiene || {};
   const hygBox = $("hygieneSummary");
@@ -821,8 +884,11 @@ async function handleReindex() {
 
 // ── Tab 5: Backups & Restore ────────────────────────────────────────────────
 
-async function loadBackups(signal) {
-  const data = await apiFetch(profileApi("/backups"), { signal });
+async function loadBackups(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
+  const data = await apiFetch(profileApiFor(reqProfile, "/backups"), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
+  const ownerProfile = data.profile_id || reqProfile;
   const list = $("backupList");
   clearEl(list);
   const items = data.backups || [];
@@ -841,11 +907,15 @@ async function loadBackups(signal) {
     const btnRestore = el("button", "btn btn-ghost btn-sm", "验证并恢复此备份");
     btnRestore.type = "button";
     btnRestore.addEventListener("click", async () => {
+      if (ownerProfile !== state.activeProfileId) {
+        showToast("角色已切换，已阻止跨角色恢复操作", true);
+        return;
+      }
       if (!window.confirm(`确认将当前角色库恢复为 ${b.filename}？恢复前会自动创建一份 pre-restore 安全备份。`)) {
         return;
       }
       try {
-        await apiFetch(profileApi("/backups/restore"), {
+        await apiFetch(profileApiFor(ownerProfile, "/backups/restore"), {
           method: "POST",
           body: { filename: b.filename },
         });
@@ -925,8 +995,8 @@ function wireEvents() {
   $("editMemoryForm").addEventListener("submit", handleSaveEdit);
   $("btnPurgeMemory").addEventListener("click", handlePurgeMemory);
 
-  $("btnReloadReviews").addEventListener("click", () => loadReviews());
-  $("btnRunConflictScan").addEventListener("click", () => loadConflicts());
+  $("btnReloadReviews").addEventListener("click", () => loadReviews(state.profileAbort?.signal, state.profileEpoch));
+  $("btnRunConflictScan").addEventListener("click", () => loadConflicts(state.profileAbort?.signal, state.profileEpoch));
   $("btnReindex").addEventListener("click", handleReindex);
   $("btnCreateBackup").addEventListener("click", handleCreateBackup);
 }

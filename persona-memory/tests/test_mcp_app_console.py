@@ -43,6 +43,7 @@ class McpAppConsoleTestSuite(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="pm_mcp_app_test_")
         self.home = Path(self._tmp.name)
         self.models_root = default_models_root()
+        self._orig_profiles_env = os.environ.pop("PERSONA_MEMORY_PROFILES_FILE", None)
 
         for pid, name in (("alpha", "角色甲"), ("beta", "角色乙")):
             prof = ProfileConfig(
@@ -62,6 +63,8 @@ class McpAppConsoleTestSuite(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        if self._orig_profiles_env is not None:
+            os.environ["PERSONA_MEMORY_PROFILES_FILE"] = self._orig_profiles_env
         self._tmp.cleanup()
 
     def _init_ui(self) -> dict:
@@ -240,6 +243,7 @@ class McpAppConsoleTestSuite(unittest.TestCase):
         self.assertTrue(launcher.is_file())
 
         env = dict(os.environ)
+        env.pop("PERSONA_MEMORY_PROFILES_FILE", None)
         env["PERSONA_MEMORY_PKG_ROOT"] = str(PKG_ROOT)
         env["PERSONA_MEMORY_MODEL_DIR"] = str(self.models_root)
         env["PERSONA_MEMORY_HOME"] = str(self.home)
@@ -287,6 +291,7 @@ class McpAppConsoleTestSuite(unittest.TestCase):
 
             responses = [json.loads(proc.stdout.readline()) for _ in requests]
             self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "persona-memory-console")
+            self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "2.0.1")
             self.assertEqual(len(responses[1]["result"]["tools"]), 18)
             self.assertIn("记忆控制台", responses[2]["result"]["contents"][0]["text"])
             profs = responses[3]["result"]["structuredContent"]["profiles"]
