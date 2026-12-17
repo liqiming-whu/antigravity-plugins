@@ -1,7 +1,0 @@
-Persona Memory for Google Antigravity
-Copyright (c) 2026 liqiming-whu
-
-This product uses Horon (https://github.com/Dataojitori/horon),
-licensed under the Apache License 2.0 with attribution condition.
-Horon is cloned locally as a read-only upstream dependency (`vendor/horon/`
-or `PERSONA_MEMORY_HORON_ROOT`) and is not redistributed inside this repository.

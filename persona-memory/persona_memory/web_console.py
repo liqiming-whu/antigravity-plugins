@@ -26,7 +26,6 @@ from pydantic import BaseModel, Field
 
 from .bridge import PersonaMemoryBridge
 from .config import (
-    default_horon_root,
     default_memory_home,
     default_models_root,
     load_profiles_registry,
@@ -34,7 +33,7 @@ from .config import (
     validate_profile_id,
 )
 from .embedder import LocalOnnxEmbedder
-from .horon_guard import OfflinePolicyError, scrub_cloud_env
+from .native_store import OfflinePolicyError
 
 UI_DIR = Path(__file__).resolve().parent / "console_ui"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -145,13 +144,11 @@ class _ConsoleState:
         *,
         memory_home: Path,
         models_root: Path,
-        horon_root: Path,
         console_token: str,
         csrf_token: str,
     ) -> None:
         self.memory_home = memory_home.resolve()
         self.models_root = models_root.resolve()
-        self.horon_root = horon_root.resolve()
         self.console_token = console_token
         self.csrf_token = csrf_token
         self._lock = threading.RLock()
@@ -192,7 +189,6 @@ class _ConsoleState:
             pid,
             memory_home=self.memory_home,
             models_root=self.models_root,
-            horon_root=self.horon_root,
             allow_unregistered=False,
         )
         with self._lock:
@@ -227,16 +223,12 @@ def create_console_app(
     *,
     memory_home: Path | None = None,
     models_root: Path | None = None,
-    horon_root: Path | None = None,
     token: str | None = None,
     allow_test_host: bool = False,
 ) -> FastAPI:
     """Create the local multi-persona management FastAPI application."""
-    scrub_cloud_env()
-
     resolved_home = (memory_home or default_memory_home()).resolve()
     resolved_models = (models_root or default_models_root()).resolve()
-    resolved_horon = (horon_root or default_horon_root()).resolve()
     console_token = token or secrets.token_urlsafe(32)
     csrf_token = secrets.token_urlsafe(24)
 
@@ -247,7 +239,6 @@ def create_console_app(
     state = _ConsoleState(
         memory_home=resolved_home,
         models_root=resolved_models,
-        horon_root=resolved_horon,
         console_token=console_token,
         csrf_token=csrf_token,
     )
@@ -605,7 +596,6 @@ def run_console_server(
     open_browser: bool = False,
     memory_home: Path | None = None,
     models_root: Path | None = None,
-    horon_root: Path | None = None,
 ) -> None:
     """Start uvicorn on loopback only and print the one-time authenticated local URL."""
     clean_host = (host or "127.0.0.1").strip().lower()
@@ -619,7 +609,6 @@ def run_console_server(
     app = create_console_app(
         memory_home=memory_home,
         models_root=models_root,
-        horon_root=horon_root,
     )
     url = f"http://{clean_host}:{port}/?token={app.state.console_token}"
     print("=" * 72, flush=True)

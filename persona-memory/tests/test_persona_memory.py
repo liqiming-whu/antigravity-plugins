@@ -19,8 +19,9 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 from persona_memory.bridge import PersonaMemoryBridge
-from persona_memory.config import ProfileConfig, default_horon_root, default_models_root, save_profile_to_registry, validate_profile_id
-from persona_memory.horon_guard import OfflinePolicyError, activate_local_policy, install_horon_guard
+from persona_memory.config import ProfileConfig, default_models_root, save_profile_to_registry, validate_profile_id
+from persona_memory.migrator import detect_db_schema_version, migrate_v1_to_v2
+from persona_memory.native_store import ENGINE_NAME, SCHEMA_VERSION, OfflinePolicyError, embedding_to_blob
 
 
 def _forbid_network(*args, **kwargs):
@@ -31,14 +32,14 @@ class PersonaMemoryTestSuite(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="pm_test_")
         self.home = Path(self._tmp.name)
-        self.horon_root = default_horon_root()
         self.models_root = default_models_root()
-        install_horon_guard(self.horon_root)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _make_profile(self, pid: str, *, mode: str = "offline") -> ProfileConfig:
+    def _make_profile(
+        self, pid: str, *, mode: str = "offline", protect_boot_anchors: bool = False
+    ) -> ProfileConfig:
         p = ProfileConfig(
             profile_id=pid,
             display_name=f"Test {pid}",
@@ -49,28 +50,26 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             embedding_dimensions=None if mode == "offline" else 1024,
             model_subdir="qwen3-embedding-0.6b-onnx",
             model_filename="model_int8.onnx",
+            protect_boot_anchors=protect_boot_anchors,
             memory_home=self.home,
             models_root=self.models_root,
-            horon_root=self.horon_root,
         )
         save_profile_to_registry(p)
         return p
 
-    # 1. Zero Outbound Network Invariant
-    def test_zero_outbound_network_in_offline_and_local_onnx(self) -> None:
-        os.environ["HORON_REMOTE_KEY"] = "fake-remote-key"
-        os.environ["HORON_EMBEDDING_API_KEY"] = "fake-or-key"
-        os.environ["OPENROUTER_API_KEY"] = "fake-legacy-key"
-        install_horon_guard(self.horon_root)
-        self.assertNotIn("HORON_REMOTE_KEY", os.environ)
-        self.assertNotIn("HORON_EMBEDDING_API_KEY", os.environ)
-        self.assertNotIn("OPENROUTER_API_KEY", os.environ)
+    # 1. Zero Outbound Network, Zero Horon Import & Single-Pass ONNX Embedding Invariant
+    def test_zero_outbound_network_zero_horon_and_single_pass_onnx(self) -> None:
+        # Confirm Horon is never imported anywhere in v2
+        self.assertNotIn("backend.db", sys.modules)
+        self.assertNotIn("backend.llm", sys.modules)
 
         with mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network):
             # Offline mode must never send HTTP even when setting/revising when_to_read
             p_off = self._make_profile("net_off", mode="offline")
             b_off = PersonaMemoryBridge(p_off)
-            b_off.ensure_initialized()
+            init_res = b_off.ensure_initialized()
+            self.assertEqual(init_res["engine"], ENGINE_NAME)
+            self.assertEqual(init_res["schema_version"], SCHEMA_VERSION)
 
             r1 = b_off.memory_remember(
                 "antigravity:net_off:s1",
@@ -94,33 +93,47 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             with self.assertRaises(OfflinePolicyError):
                 b_off.memory_search("antigravity:net_off:s1", query="测试", mode="semantic")
 
-            # Direct Horon llm calls must raise OfflinePolicyError
-            import backend.llm as horon_llm
-
-            with activate_local_policy(p_off, None):
-                with self.assertRaises(OfflinePolicyError):
-                    horon_llm._post_json("https://openrouter.ai/api/v1/embeddings", {"x": 1}, "", 5)
-                with self.assertRaises(OfflinePolicyError):
-                    horon_llm.ask_jev("state", {}, 5)
-                with self.assertRaises(OfflinePolicyError):
-                    horon_llm.complete_text("hi", kind="test")
-
-            # Local-ONNX mode must also have 0 outbound HTTP calls!
+            # Local-ONNX mode: 0 outbound HTTP AND strictly single-pass embed per write!
             p_onnx = self._make_profile("net_onnx", mode="local-onnx")
             b_onnx = PersonaMemoryBridge(p_onnx)
             if b_onnx.semantic_enabled:
                 b_onnx.ensure_initialized()
-                ro = b_onnx.memory_remember(
-                    "antigravity:net_onnx:s1",
-                    name="本地向量零外发测试",
-                    content="只在本机 CPU ONNX 计算向量",
-                    when_to_read="验证本机 Qwen3 ONNX 嵌入不会发起任何联网请求",
-                )
-                self.assertTrue(ro["ok"])
-                self.assertTrue(ro["embedded"])
+                assert b_onnx.embedder is not None
+                orig_embed = b_onnx.embedder.embed
+                call_count = 0
+
+                def _counting_embed(*args, **kwargs):
+                    nonlocal call_count
+                    call_count += 1
+                    return orig_embed(*args, **kwargs)
+
+                with mock.patch.object(b_onnx.embedder, "embed", side_effect=_counting_embed):
+                    ro = b_onnx.memory_remember(
+                        "antigravity:net_onnx:s1",
+                        name="本地向量零外发测试",
+                        content="只在本机 CPU ONNX 计算向量",
+                        when_to_read="验证本机 Qwen3 ONNX 嵌入不会发起任何联网请求",
+                        force=True,
+                    )
+                    self.assertTrue(ro["ok"])
+                    self.assertTrue(ro["embedded"])
+                    self.assertEqual(call_count, 1, "memory_remember must compute embedding strictly ONCE")
+
+                    call_count = 0
+                    b_onnx.memory_revise(
+                        "antigravity:net_onnx:s1",
+                        id_or_name=ro["id"],
+                        expected_revision=1,
+                        new_when_to_read="修订后的本机 CPU 向量书腰",
+                    )
+                    self.assertEqual(call_count, 1, "memory_revise must compute embedding strictly ONCE")
+
                 so = b_onnx.memory_search("antigravity:net_onnx:s1", query="本地 CPU 向量", mode="semantic")
                 self.assertTrue(so["ok"])
                 self.assertEqual(so["results"][0]["id"], ro["id"])
+
+        self.assertNotIn("backend.db", sys.modules)
+        self.assertNotIn("backend.llm", sys.modules)
 
     # 2. Real Qwen3-Embedding-0.6B Semantic Recall, Tech Demotion & Session Dedup
     def test_qwen3_onnx_semantic_recall_tech_demotion_and_session_dedup(self) -> None:
@@ -411,16 +424,14 @@ class PersonaMemoryTestSuite(unittest.TestCase):
         self.assertEqual(cache["profile_id"], "rev_test")
         self.assertEqual(cache["total_count"], 1)
 
-        # Horon upstream web_api compatibility: get_graph can read our DB cleanly
-        from backend.db import HoronDB
-        from backend.web_api import get_graph
-
-        raw_db = HoronDB(db_path=profile.db_path, session_id="devonly", plugins_enabled=False)
-        try:
-            graph = get_graph(db=raw_db)
-            self.assertEqual(len(graph["nodes"]), 2)
-        finally:
-            raw_db.close()
+        # Native graph & FTS5 index parity check
+        graph = bridge.get_graph_data(include_archived=True)
+        self.assertEqual(len(graph["nodes"]), 2)
+        self.assertGreaterEqual(len(graph["links"]), 1)
+        st = bridge.status()
+        self.assertEqual(st["engine"], ENGINE_NAME)
+        self.assertEqual(st["schema_version"], SCHEMA_VERSION)
+        self.assertEqual(st["fts_rows"], 2)
 
     # 5. Strict Three-Character Isolation (Zero Cross-Character Recall)
     def test_three_character_isolation_zero_leakage(self) -> None:
@@ -512,14 +523,12 @@ class PersonaMemoryTestSuite(unittest.TestCase):
     def test_mcp_stdio_e2e_protocol(self) -> None:
         env = dict(os.environ)
         env["PERSONA_MEMORY_HOME"] = str(self.home)
-        env["PERSONA_MEMORY_HORON_ROOT"] = str(self.horon_root)
         env["PERSONA_MEMORY_MODEL_DIR"] = str(self.models_root)
         env["PYTHONUTF8"] = "1"
         env["PYTHONPATH"] = os.pathsep.join(
             p for p in [os.environ.get("PYTHONPATH", ""), *sys.path] if p
         )
-        # Inject hostile/other-host env vars to verify they are scrubbed/ignored!
-        env["HORON_REMOTE_KEY"] = "must-be-scrubbed"
+        # Inject other-host env vars to verify they are ignored!
         env["CLAUDE_CODE_SESSION_ID"] = "wrong-claude-session"
         env["CODEX_THREAD_ID"] = "wrong-codex-thread"
 
@@ -642,17 +651,18 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             self.assertEqual(rem_data["session_scope"], "meta")
 
             # Verify session recorded in DB is `antigravity:mcp_e2e:conv-agy-999` (NOT Claude/Codex!)
-            import sqlite3
-
             db_file = self.home / "profiles" / "mcp_e2e" / "memory.db"
             conn = sqlite3.connect(str(db_file))
             try:
-                sessions = [r[0] for r in conn.execute("SELECT session_id FROM sessions").fetchall()]
+                sessions = [r[0] for r in conn.execute("SELECT session_id FROM memory_sessions").fetchall()]
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_sessions)").fetchall()}
             finally:
                 conn.close()
             self.assertIn("antigravity:mcp_e2e:conv-agy-999", sessions)
             self.assertNotIn("wrong-claude-session", sessions)
             self.assertNotIn("wrong-codex-thread", sessions)
+            self.assertNotIn("last_user_message", cols)
+            self.assertNotIn("last_model_message", cols)
 
             # Trigger an intentional revision conflict -> MUST return MCP isError: true!
             send(
@@ -746,14 +756,16 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             conn = sqlite3.connect(str(prof.db_path))
             try:
                 orphan = conn.execute(
-                    "SELECT COUNT(*) FROM concepts WHERE name = ?", ("全新记忆但带冲突别名",)
+                    "SELECT COUNT(*) FROM memories WHERE name = ?", ("全新记忆但带冲突别名",)
                 ).fetchone()[0]
                 idem_cnt = conn.execute(
-                    "SELECT COUNT(*) FROM persona_memory_idempotency WHERE idempotency_key = ?",
+                    "SELECT COUNT(*) FROM memory_idempotency WHERE idempotency_key = ?",
                     ("idem-should-not-persist",),
                 ).fetchone()[0]
+                fts_cnt = conn.execute("SELECT COUNT(*) FROM memory_fts").fetchone()[0]
                 self.assertEqual(orphan, 0)
                 self.assertEqual(idem_cnt, 0)
+                self.assertEqual(fts_cnt, before_count)
             finally:
                 conn.close()
 
@@ -799,6 +811,204 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             self.assertGreater(len(hyb_res["results"]), 0)
             self.assertEqual(hyb_res["results"][0]["id"], m2["id"])
             self.assertTrue(hyb_res["results"][0]["keyword_hit"])
+
+    # 9. Lossless v1 (Horon) -> v2 (Native) Migration & Legacy Backup Restore
+    def test_v1_to_v2_lossless_migration_and_legacy_backup_restore(self) -> None:
+        prof = self._make_profile("mig_v1", mode="offline")
+        prof.profile_dir.mkdir(parents=True, exist_ok=True)
+        prof.backups_dir.mkdir(parents=True, exist_ok=True)
+        v1_db = prof.db_path
+
+        # Build a realistic legacy v1 Horon + sidecar SQLite database without importing Horon
+        conn = sqlite3.connect(str(v1_db))
+        try:
+            conn.executescript(
+                """
+                PRAGMA journal_mode = WAL;
+                CREATE TABLE concepts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    content TEXT,
+                    when_to_read TEXT,
+                    role TEXT NOT NULL DEFAULT 'plain',
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    lifespan TEXT,
+                    activation_type TEXT,
+                    on_fire TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE aliases (alias TEXT PRIMARY KEY, concept_id INTEGER NOT NULL);
+                CREATE TABLE tags (name TEXT PRIMARY KEY, source_concept_id INTEGER);
+                CREATE TABLE concept_tags (concept_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (concept_id, tag));
+                CREATE TABLE concept_embeddings (
+                    concept_id INTEGER PRIMARY KEY, embedding BLOB NOT NULL, embedding_model TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE concept_transitions (
+                    from_concept_id INTEGER NOT NULL, to_concept_id INTEGER NOT NULL,
+                    weight REAL NOT NULL, last_accessed_at TEXT NOT NULL, PRIMARY KEY (from_concept_id, to_concept_id)
+                );
+                CREATE TABLE snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, concept_id INTEGER NOT NULL, concept_name TEXT NOT NULL,
+                    field TEXT NOT NULL, original_value TEXT, is_creation INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+                );
+                CREATE TABLE sessions (
+                    session_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, last_active_at TEXT NOT NULL,
+                    adapter TEXT, last_user_message TEXT, last_model_message TEXT
+                );
+                CREATE TABLE cli_audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, timestamp TEXT NOT NULL,
+                    command TEXT NOT NULL, concept_id INTEGER, concept_name TEXT, sub_action TEXT, success INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE persona_memory_meta (
+                    concept_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, world TEXT NOT NULL, source TEXT NOT NULL,
+                    host TEXT NOT NULL, occurred_at TEXT, confidence TEXT NOT NULL, visibility TEXT NOT NULL,
+                    importance TEXT NOT NULL, revision INTEGER NOT NULL, archived INTEGER NOT NULL,
+                    cue_text TEXT NOT NULL, content_hash TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE persona_memory_idempotency (
+                    idempotency_key TEXT PRIMARY KEY, concept_id INTEGER NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE persona_memory_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                """
+            )
+            fake_blob = embedding_to_blob([0.5, 0.5, 0.5, 0.5])
+            with conn:
+                conn.execute(
+                    "INSERT INTO concepts (id, name, content, when_to_read, role, created_at, updated_at) "
+                    "VALUES (10, '江边晚风约定', '约好周末傍晚去江边散步买热乌龙奶茶。', '聊到周末散步或奶茶时打开', 'plain', '2026-12-15T10:00:00+00:00', '2026-12-16T10:00:00+00:00')"
+                )
+                conn.execute(
+                    "INSERT INTO concepts (id, name, content, when_to_read, role, created_at, updated_at) "
+                    "VALUES (15, '钟楼阁楼怀表线索', '旧铜怀表停在十年前大停电的那一分钟。', '续写钟楼小说伏笔时打开', 'plain', '2026-12-15T11:00:00+00:00', '2026-12-16T11:00:00+00:00')"
+                )
+                conn.executemany(
+                    "INSERT INTO aliases (alias, concept_id) VALUES (?, ?)",
+                    [("江边晚风约定", 10), ("江边奶茶约", 10), ("钟楼阁楼怀表线索", 15)],
+                )
+                conn.executemany(
+                    "INSERT INTO concept_tags (concept_id, tag) VALUES (?, ?)",
+                    [(10, "boot"), (10, "生活"), (15, "小说")],
+                )
+                conn.execute(
+                    "INSERT INTO concept_embeddings VALUES (10, ?, 'local:qwen3-embedding-0.6b-int8', '2026-12-16T10:00:00+00:00')",
+                    (fake_blob,),
+                )
+                conn.execute(
+                    "INSERT INTO concept_transitions VALUES (10, 15, 0.85, '2026-12-16T10:00:00+00:00')"
+                )
+                conn.execute(
+                    "INSERT INTO snapshots (concept_id, concept_name, field, original_value, is_creation, created_at) "
+                    "VALUES (15, '钟楼阁楼怀表线索', 'content', '旧怀表最初版本正文', 0, '2026-12-16T10:00:00+00:00')"
+                )
+                conn.execute(
+                    "INSERT INTO sessions VALUES ('antigravity:mig_v1:s1', '2026-12-16T10:00:00+00:00', '2026-12-16T10:05:00+00:00', 'antigravity', 'SHOULD_BE_DROPPED_USER', 'SHOULD_BE_DROPPED_MODEL')"
+                )
+                conn.execute(
+                    "INSERT INTO cli_audit_log (session_id, timestamp, command, concept_id, concept_name, sub_action, success) "
+                    "VALUES ('antigravity:mig_v1:s1', '2026-12-16T10:00:00+00:00', 'create_concept', 10, '江边晚风约定', NULL, 1)"
+                )
+                conn.execute(
+                    "INSERT INTO persona_memory_meta VALUES (10, 'commitment', 'daily', 'user_explicit', 'antigravity', '2026-12-16', 'confirmed', 'persona_private', 'high', 3, 0, '聊到周末散步或奶茶时打开', 'hash10', '2026-12-16T10:00:00+00:00')"
+                )
+                conn.execute(
+                    "INSERT INTO persona_memory_meta VALUES (15, 'creative', 'novel:clocktower', 'conversation', 'antigravity', NULL, 'confirmed', 'persona_private', 'medium', 2, 0, '续写钟楼小说伏笔时打开', 'hash15', '2026-12-16T11:00:00+00:00')"
+                )
+                conn.execute(
+                    "INSERT INTO persona_memory_idempotency VALUES ('idem-v1-10', 10, '2026-12-16T10:00:00+00:00')"
+                )
+                conn.execute("INSERT INTO persona_memory_kv VALUES ('boot_revision', '7')")
+        finally:
+            conn.close()
+
+        self.assertEqual(detect_db_schema_version(v1_db), "v1")
+
+        # 1. Dry-run verifies parity without modifying v1 DB
+        dry = migrate_v1_to_v2(v1_db, backups_dir=prof.backups_dir, dry_run=True)
+        self.assertTrue(dry["ok"])
+        self.assertEqual(dry["action"], "dry_run_verified")
+        self.assertEqual(dry["counts"]["memories"], 2)
+        self.assertEqual(dry["counts"]["embeddings"], 1)
+        self.assertEqual(dry["counts"]["snapshots"], 1)
+        self.assertEqual(detect_db_schema_version(v1_db), "v1")
+
+        # 2. Real migration creates verified pre-v2-migration backup and upgrades cleanly
+        bridge = PersonaMemoryBridge(prof)
+        mig = bridge.migrate_v1_to_v2(dry_run=False)
+        self.assertTrue(mig["ok"])
+        self.assertEqual(mig["action"], "migrated_v1_to_v2")
+        self.assertTrue(Path(mig["backup_path"]).is_file())
+        self.assertEqual(detect_db_schema_version(v1_db), "v2")
+
+        # 3. Verify preserved boot, alias lookup, FTS5 search, transition, review rollback, and sequence > 15
+        boot = bridge.memory_boot("antigravity:mig_v1:s2", include_protocol=False)
+        self.assertEqual(boot["boot_revision"], 7)
+        self.assertEqual([n["id"] for n in boot["boot_nodes"]], [10])
+        read_alias = bridge.memory_read("antigravity:mig_v1:s2", ids_or_names=["江边奶茶约"])["memories"][0]
+        self.assertEqual(read_alias["id"], 10)
+        self.assertEqual(read_alias["meta"]["revision"], 3)
+        self.assertEqual(read_alias["you_may_also_need"][0]["id"], 15)
+
+        srch = bridge.memory_search("antigravity:mig_v1:s2", query="周末去江边散步买热乌龙奶茶", mode="keyword")
+        self.assertEqual(srch["results"][0]["id"], 10)
+        self.assertTrue(srch["results"][0]["keyword_hit"])
+
+        reviews = bridge.list_reviews()["items"]
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["concept_id"], 15)
+        rb = bridge.rollback_review(15, expected_revision=2)
+        self.assertTrue(rb["ok"])
+        r15 = bridge.memory_read("antigravity:mig_v1:s2", ids_or_names=[15])["memories"][0]
+        self.assertEqual(r15["content"], "旧怀表最初版本正文")
+
+        # Raw conversation messages from v1 sessions must NOT exist in v2 DB
+        raw_bytes = v1_db.read_bytes()
+        self.assertNotIn(b"SHOULD_BE_DROPPED_USER", raw_bytes)
+        self.assertNotIn(b"SHOULD_BE_DROPPED_MODEL", raw_bytes)
+
+        # Next created memory ID must be > 15
+        m_new = bridge.memory_remember(
+            "antigravity:mig_v1:s2",
+            name="迁移后新建记忆",
+            content="验证自增序列不会碰撞旧 ID。",
+            when_to_read="验证序列递增",
+            force=True,
+        )
+        self.assertGreater(m_new["id"], 15)
+
+        # 4. Restoring the legacy v1 backup transparently upgrades to v2 again!
+        restored = bridge.restore_db(Path(mig["backup_path"]))
+        self.assertTrue(restored["ok"])
+        self.assertTrue(restored["upgraded_from_v1"])
+        self.assertEqual(detect_db_schema_version(v1_db), "v2")
+        self.assertEqual(bridge.status()["total_concepts"], 2)
+
+    # 10. Optional Boot Anchor Protection & FTS5 Rebuild
+    def test_boot_anchor_protection_and_fts_rebuild(self) -> None:
+        prof = self._make_profile("boot_guard", mode="offline", protect_boot_anchors=True)
+        bridge = PersonaMemoryBridge(prof)
+        bridge.ensure_initialized()
+        sid = "antigravity:boot_guard:s1"
+
+        m = bridge.memory_remember(
+            sid,
+            name="核心不可误删锚点",
+            content="这是一条受保护的常驻核心记忆。",
+            when_to_read="开场确认核心锚点时打开",
+            boot=True,
+        )
+        with self.assertRaises(ValueError):
+            bridge.memory_revise(sid, id_or_name=m["id"], archived=True)
+        with self.assertRaises(ValueError):
+            bridge.purge_memory(m["id"], confirm_name="核心不可误删锚点")
+
+        # Explicit override works
+        rev = bridge.memory_revise(sid, id_or_name=m["id"], boot=False, allow_boot_mutation=True)
+        self.assertTrue(rev["ok"])
+
+        reb = bridge.rebuild_fts()
+        self.assertTrue(reb["ok"])
+        self.assertEqual(reb["indexed"], 1)
 
 
 if __name__ == "__main__":

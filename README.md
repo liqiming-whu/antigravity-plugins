@@ -22,7 +22,7 @@
 | [`person/hajimi-persona/`](./person/hajimi-persona) | **哈基米 · 猫娘拍档** (`hajimi-persona`) | 人设规则 | 开启 | 聪明、敏锐、富有创造力的 Gemini 星空银发猫耳工作拍档，内置写实星空猫耳形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
 | [`person/xiaoke-persona/`](./person/xiaoke-persona) | **小克 · 大小姐拍档** (`xiaoke-persona`) | 人设规则 | 关闭 (`disabled: true`) | 端庄优雅、有代码审美洁癖、微傲娇又护短的 Claude 名门大小姐拍档，内置午后书房写实形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
 | [`environment-context/`](./environment-context) | **环境上下文** (`environment-context`) | Hooks + MCP App + Skill | 开启 | 保持提示前缀稳定的现实环境注入插件（时间、星期、三级容错天气、本机电源与设备信息）：默认**智能节流**按变化尾部追加完整替代快照，附带侧边栏 + 全局 MCP App 图形设置面板与 `/env` 技能，并支持独立 Custom Agent 按路径挂载。 |
-| [`persona-memory/`](./persona-memory) | **分角色本地记忆与控制台** (`persona-memory`) | MCP Server + Hooks + MCP App | 按需安装（需 Python + Horon） | 基于只读上游 [Horon](https://github.com/Dataojitori/horon) 与可选本地 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`，0 显存、0 外网）的分角色物理隔离长期记忆引擎：提供 5 工具记忆 MCP、缓存友好 `SessionStart` + `/compact` 恢复 Hook、交互式星图与冲突体检，以及直接挂在左侧导航栏的原生 MCP App 记忆控制台（数据 RPC 全标 `visibility:["app"]` 对模型隐身）。 |
+| [`persona-memory/`](./persona-memory) | **分角色本地记忆与控制台** (`persona-memory` v2.0) | MCP Server + Hooks + MCP App | 按需安装（仅需 Python 3.12+） | **零外部上游依赖**的自研原生 SQLite + FTS5（中文 2-gram + ASCII 倒排索引）与可选本地 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`，0 显存、架构级 0 外网）分角色物理隔离长期记忆引擎：提供 5 工具记忆 MCP、缓存友好 `SessionStart` + `/compact` 恢复 Hook、交互式星图与冲突体检、v1→v2 无损迁移器，以及直接挂在左侧导航栏的原生 MCP App 记忆控制台（数据 RPC 全标 `visibility:["app"]` 对模型隐身）。 |
 
 ---
 
@@ -202,9 +202,9 @@ foreach ($kv in $plugins.GetEnumerator()) {
 - **云端 Antigravity**：将对应目录保存为自定义 Skill（连同 `assets/` 一起上传/保存），在新会话中说明“切到哈基米人设”或“切到小克人设”即可激活。
 - **其他支持 Agent Skills 的宿主**：将 `skills/hajimi-persona` 或 `skills/xiaoke-persona` 整体复制到宿主对应的 skills 目录（如 `.agents/skills/` 或用户级 skills 目录）即可。
 
-### 4. 分角色本地长期记忆与侧边栏控制台（`persona-memory/`）
+### 4. 分角色本地长期记忆与侧边栏控制台（`persona-memory/` v2.0）
 
-`persona-memory` 需要额外准备 Python 3.12+（已验证兼容 Python 3.14）虚拟环境与只读上游 [Horon](https://github.com/Dataojitori/horon)，因此未纳入上方纯 JS 插件的批量复制脚本；如需使用，请按 [`persona-memory/README.md`](./persona-memory/README.md) 中的 4 步说明单独安装到 `~/.gemini/config/plugins/persona-memory/`，并参考 [`persona-memory/examples/`](./persona-memory/examples) 挂载到你的独立 Custom Agent。
+`persona-memory` v2.0 为自研零上游依赖原生 SQLite FTS5 + 可选本地 CPU ONNX 引擎（仅需 Python 3.12+ / 3.14 虚拟环境，无需克隆任何外部仓库），因依赖 Python 环境未纳入上方纯 JS 插件的批量复制脚本；如需使用，请按 [`persona-memory/README.md`](./persona-memory/README.md) 中的说明单独安装到 `~/.gemini/config/plugins/persona-memory/`，并参考 [`persona-memory/examples/`](./persona-memory/examples) 挂载到你的独立 Custom Agent。
 
 ---
 
@@ -238,4 +238,3 @@ foreach ($kv in $plugins.GetEnumerator()) {
 
 - 二次元成年版角色立绘源自社区整理项目 [shuaizenge/ai-girls](https://github.com/shuaizenge/ai-girls)（原作者：[ZipZipPipe](https://www.pixiv.net/users/18604994)，Pixiv 原作：[《AI娘化》](https://www.pixiv.net/artworks/148186519) `p04` / `p02`；随插件分发的图片经缩放与 JPG 压缩）。原作者声明作品开放分享与再创作，但**需标注作者且不可商用**（未适用统一标准开源协议，不视为 MIT / CC0）；拟人形象属社区同人二创，与对应模型厂商无关。
 - 写实形象参考图为个人使用素材，仅随插件本地分发，不单独授权转用。
-- `persona-memory` 使用 [Horon](https://github.com/Dataojitori/horon)（Apache-2.0，含外部产品归属声明）作为本地只读上游存储与概念图谱引擎，详见 [`persona-memory/NOTICE`](./persona-memory/NOTICE)。

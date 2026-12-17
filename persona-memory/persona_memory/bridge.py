@@ -1,41 +1,58 @@
-"""PersonaMemoryBridge — Per-profile local memory engine built atop HoronDB.
+"""PersonaMemoryBridge v2.0 — Per-profile native SQLite + FTS5 + CPU ONNX memory engine.
 
 Key properties:
-  - One isolated SQLite database per profile (`<memory_home>/profiles/<profile_id>/memory.db`).
-  - WAL + busy_timeout(10000) + per-bridge serialized RLock (safe under concurrent reads/writes).
-  - Hard offline / local-ONNX policy via `horon_guard` (0 outbound HTTP calls).
-  - Sidecar `persona_memory_meta` + `persona_memory_idempotency` tables (zero mutation to
-    Horon's native tables, 100% compatible with Horon Web UI & migrations).
-  - 3-tier deduplication (idempotency key -> exact hash -> text + local vector similarity).
-  - Hybrid retrieval (Horon keyword + asymmetric Qwen3/BGE local ONNX semantic search)
-    with importance weighting, optional tech-noise demotion, and session seen-ID dedup.
+  - Zero Horon dependency, zero third-party LLM/HTTP clients (architecturally 0 outbound egress).
+  - One isolated SQLite database per profile (`<memory_home>/profiles/<profile_id>/memory.db`)
+    with WAL + busy_timeout(10000) + foreign_keys=ON + per-bridge RLock.
+  - Single-transaction ACID mutations across memories, aliases, tags, FTS5, embeddings, snapshots,
+    idempotency keys, and audit logs.
+  - Single-pass rich-text (`name + cue + content[:360]`) local CPU ONNX embedding computation.
+  - Native SQLite FTS5 Chinese bigram + ASCII keyword search fused monotonically with local ONNX
+    asymmetric semantic retrieval, layered tech-noise demotion, and session seen-ID dedup.
+  - Lossless auto-detection and verified migration for legacy v1 Horon DBs & backups.
   - Atomic `state/boot-cache.json` exported for the ~15ms Node.js SessionStart/compact hook.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .config import ProfileConfig, is_within_dir
-from .embedder import LocalEmbedderError, LocalOnnxEmbedder
-from .horon_guard import OfflinePolicyError, activate_local_policy, install_horon_guard
-
-VALID_KINDS = frozenset(
-    {"preference", "relationship", "episode", "creative", "commitment", "reflection", "private"}
+from .embedder import LocalOnnxEmbedder
+from .migrator import detect_db_schema_version, migrate_v1_to_v2
+from .native_store import (
+    ENGINE_NAME,
+    SCHEMA_VERSION,
+    VALID_CONFIDENCES,
+    VALID_IMPORTANCES,
+    VALID_KINDS,
+    VALID_SOURCES,
+    VALID_VISIBILITIES,
+    NativeMemoryStore,
+    OfflinePolicyError,
+    apply_sqlite_pragmas,
+    char_bigrams,
+    content_hash,
+    embedding_document,
+    embedding_to_blob,
+    jaccard,
+    normalize_text,
+    normalize_world,
+    snippet,
+    utc_now,
+    validate_name,
+    validate_tag,
+    validate_when_to_read,
 )
-VALID_CONFIDENCES = frozenset({"confirmed", "inferred", "tentative"})
-VALID_IMPORTANCES = frozenset({"high", "medium", "low"})
-VALID_SOURCES = frozenset({"user_explicit", "conversation", "migration", "manual"})
-VALID_VISIBILITIES = frozenset({"persona_private", "shared_candidate"})
 
 IMPORTANCE_BOOST = {"high": 0.02, "medium": 0.0, "low": -0.02}
 BOOT_SEARCH_PENALTY_SEMANTIC = -0.06
@@ -59,186 +76,12 @@ NEGATIVE_POLARITY_RE = re.compile(
     r"不喜欢|讨厌|不爱|不再|戒掉|忌口|过敏|避免|取消|改掉|不想|拒绝|反感|不吃|不喝|放弃",
     re.IGNORECASE,
 )
-_HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-_ASCII_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{1,}", re.IGNORECASE)
-_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
-_CJK_SPLIT_RE = re.compile(
-    r"(?:的时候|怎么样|为什么|是不是|能不能|有没有|怎么办|什么时候|"
-    r"应该|如果|因为|所以|但是|还是|或者|已经|一下|一个|一些|怎么|什么|时候|"
-    r"那些|这些|那个|这个|哪里|多少|可以|需要|其实|感觉|觉得|好像|有点|自己|别人|"
-    r"[的了吗呢吧啊呀么在是有就也都把被给对和与跟到从向让会要去来着过他她它我你咱们])+"
-)
-_CJK_WEAK_BIGRAMS = frozenset(
-    {
-        "时候", "怎么", "什么", "这样", "那样", "可以", "应该", "如果", "因为", "所以",
-        "还是", "或者", "已经", "一下", "一个", "一些", "自己", "别人", "其实", "感觉",
-        "觉得", "好像", "有点", "不是", "没有", "就是", "都是", "也是", "不要", "不能",
-    }
-)
-FORBIDDEN_TAG_CHARS = frozenset({"→", "&", ":", "|"})
 
-SIDECAR_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS persona_memory_meta (
-    concept_id   INTEGER PRIMARY KEY REFERENCES concepts(id) ON DELETE CASCADE,
-    kind         TEXT NOT NULL DEFAULT 'episode',
-    world        TEXT NOT NULL DEFAULT 'daily',
-    source       TEXT NOT NULL DEFAULT 'conversation',
-    host         TEXT NOT NULL DEFAULT 'antigravity',
-    occurred_at  TEXT,
-    confidence   TEXT NOT NULL DEFAULT 'confirmed',
-    visibility   TEXT NOT NULL DEFAULT 'persona_private',
-    importance   TEXT NOT NULL DEFAULT 'medium',
-    revision     INTEGER NOT NULL DEFAULT 1,
-    archived     INTEGER NOT NULL DEFAULT 0,
-    cue_text     TEXT NOT NULL DEFAULT '',
-    content_hash TEXT NOT NULL DEFAULT '',
-    updated_at   TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS persona_memory_idempotency (
-    idempotency_key TEXT PRIMARY KEY,
-    concept_id      INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
-    created_at      TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS persona_memory_kv (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_pm_meta_world_kind
-    ON persona_memory_meta(archived, world, kind);
-CREATE INDEX IF NOT EXISTS idx_pm_meta_hash
-    ON persona_memory_meta(content_hash);
-"""
-
-_BUSY_TIMEOUT_MS = 10000
 _MAX_SESSION_SEEN = 100
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-
-
-def _normalize_text(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip()).lower()
-
-
-def _content_hash(name: str, content: str, world: str) -> str:
-    payload = f"{_normalize_text(world)}\n{_normalize_text(name)}\n{_normalize_text(content)}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _char_bigrams(text: str) -> set[str]:
-    clean = re.sub(r"\s+", "", (text or "").lower())
-    if len(clean) < 2:
-        return {clean} if clean else set()
-    return {clean[i : i + 2] for i in range(len(clean) - 1)}
-
-
-def _jaccard(a: set[str], b: set[str]) -> float:
-    if not a or not b:
-        return 0.0
-    inter = len(a & b)
-    if inter == 0:
-        return 0.0
-    return inter / len(a | b)
-
-
-def _snippet(text: str | None, max_chars: int = 180) -> str:
-    flat = " ".join((text or "").split())
-    if len(flat) <= max_chars:
-        return flat
-    return flat[: max_chars - 1].rstrip() + "…"
-
-
-def _extract_cjk_search_tokens(query: str) -> list[str]:
-    """Extract deduplicated CJK + ASCII search tokens from unspaced Chinese queries (zero deps)."""
-    tokens: list[str] = []
-    seen: set[str] = set()
-
-    def _push(tok: str) -> None:
-        t = tok.strip().lower()
-        if len(t) < 2 or t in seen or t in _CJK_WEAK_BIGRAMS:
-            return
-        seen.add(t)
-        tokens.append(t)
-
-    for m in _ASCII_TOKEN_RE.finditer(query):
-        _push(m.group(0))
-
-    for seg in _CJK_SPLIT_RE.split(query):
-        for run_m in _CJK_RUN_RE.finditer(seg):
-            run = run_m.group(0)
-            n = len(run)
-            if n < 2:
-                continue
-            if n <= 4:
-                _push(run)
-            if n >= 3:
-                for i in range(n - 1):
-                    _push(run[i : i + 2])
-    return tokens
-
-
-def _snippet_around(text: str, needle: str, max_chars: int = 160) -> str:
-    flat = " ".join((text or "").split())
-    if len(flat) <= max_chars:
-        return flat
-    pos = flat.lower().find(needle.lower())
-    if pos < 0:
-        return _snippet(flat, max_chars)
-    start = max(0, pos - max_chars // 3)
-    end = min(len(flat), start + max_chars)
-    chunk = flat[start:end].strip()
-    if start > 0:
-        chunk = "…" + chunk
-    if end < len(flat):
-        chunk = chunk + "…"
-    return chunk
-
-
-def _embedding_document(name: str | None, cue: str | None, content: str | None) -> str:
-    """Build a rich local-embedding document combining title, trigger cue, and content lead."""
-    parts: list[str] = []
-    if name and name.strip():
-        parts.append(name.strip())
-    if cue and cue.strip():
-        parts.append(cue.strip())
-    if content and content.strip():
-        parts.append(content.strip()[:360])
-    return "\n".join(parts)
-
-
-def _validate_tag(tag: str) -> str:
-    clean = str(tag).strip()
-    if not clean:
-        raise ValueError("Tag cannot be empty.")
-    if any(ch in FORBIDDEN_TAG_CHARS for ch in clean):
-        raise ValueError(f"Tag {clean!r} cannot contain operator characters {sorted(FORBIDDEN_TAG_CHARS)}.")
-    if len(clean) > 80:
-        raise ValueError(f"Tag {clean!r} is too long (max 80 chars).")
-    return clean
-
-
-def _normalize_world(world: str | None, default_world: str) -> str:
-    clean = (world or default_world or "daily").strip()
-    if not clean:
-        clean = "daily"
-    if len(clean) > 80:
-        raise ValueError("world is too long (max 80 chars).")
-    return clean
-
-
-def _apply_sqlite_pragmas(conn: sqlite3.Connection) -> None:
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
-
-
 class PersonaMemoryBridge:
-    """Thread-safe, per-profile local memory manager wrapping HoronDB."""
+    """Thread-safe, per-profile local memory manager powered by NativeMemoryStore."""
 
     def __init__(
         self,
@@ -250,8 +93,6 @@ class PersonaMemoryBridge:
         self._lock = threading.RLock()
         self._session_seen: dict[str, list[int]] = {}
         self._embedder: LocalOnnxEmbedder | None = None
-
-        install_horon_guard(profile.horon_root)
 
         if profile.mode == "local-onnx" and profile.embedding_provider != "none":
             if shared_embedder is not None:
@@ -280,11 +121,40 @@ class PersonaMemoryBridge:
             and self._embedder.is_available
         )
 
-    def ensure_initialized(self) -> dict[str, Any]:
-        """Ensure profile directories, Horon DB, WAL mode, and sidecar tables exist."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            from backend.db import HoronDB, create_database, database_exists
+    def _auto_migrate_if_v1_locked(self) -> dict[str, Any] | None:
+        if not self.profile.db_path.is_file():
+            return None
+        ver = detect_db_schema_version(self.profile.db_path)
+        if ver == "v1":
+            return migrate_v1_to_v2(
+                self.profile.db_path,
+                backups_dir=self.profile.backups_dir,
+                default_world=self.profile.default_world,
+                default_host=self.profile.host,
+                create_backup=True,
+                dry_run=False,
+            )
+        return None
 
+    def migrate_v1_to_v2(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Explicitly migrate a legacy v1 Horon DB for this profile into native v2 format."""
+        with self._lock:
+            res = migrate_v1_to_v2(
+                self.profile.db_path,
+                backups_dir=self.profile.backups_dir,
+                default_world=self.profile.default_world,
+                default_host=self.profile.host,
+                create_backup=not dry_run,
+                dry_run=dry_run,
+            )
+            if not dry_run and res.get("action") == "migrated_v1_to_v2":
+                with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:migrate") as store:
+                    self._refresh_boot_cache_locked(store)
+            return res
+
+    def ensure_initialized(self) -> dict[str, Any]:
+        """Ensure profile directories, native v2 DB, WAL mode, FTS5, and boot cache exist."""
+        with self._lock:
             for d in (
                 self.profile.profile_dir,
                 self.profile.state_dir,
@@ -293,127 +163,85 @@ class PersonaMemoryBridge:
             ):
                 d.mkdir(parents=True, exist_ok=True)
 
-            created = False
-            if not database_exists(self.profile.db_path):
-                create_database(self.profile.db_path)
-                created = True
+            created = not self.profile.db_path.is_file()
+            migrated = None if created else self._auto_migrate_if_v1_locked()
 
-            db = HoronDB(
-                db_path=self.profile.db_path,
+            with NativeMemoryStore(
+                self.profile.db_path,
                 session_id=f"{self.profile.host}:{self.profile.profile_id}:init",
-                check_same_thread=False,
-                snapshot_mode=True,
-                plugins_enabled=False,
-            )
-            try:
-                _apply_sqlite_pragmas(db.conn)
-                db.conn.executescript(SIDECAR_SCHEMA_SQL)
-                db.conn.execute(
-                    "INSERT OR IGNORE INTO persona_memory_kv (key, value) VALUES ('boot_revision', '1')"
-                )
-                db.conn.commit()
-                self._refresh_boot_cache_locked(db)
-            finally:
-                db.close()
+                host=self.profile.host,
+                create_if_missing=True,
+            ) as store:
+                store.init_schema()
+                self._refresh_boot_cache_locked(store)
 
             return {
                 "ok": True,
                 "profile_id": self.profile.profile_id,
                 "db_path": str(self.profile.db_path),
                 "created": created,
+                "migrated_from_v1": bool(migrated and migrated.get("action") == "migrated_v1_to_v2"),
+                "engine": ENGINE_NAME,
+                "schema_version": SCHEMA_VERSION,
                 "mode": self.profile.mode,
                 "semantic_enabled": self.semantic_enabled,
                 "sqlite_version": sqlite3.sqlite_version,
             }
 
-    def _open_db(self, session_id: str):
-        from backend.db import HoronDB
-
+    def _open_store(self, session_id: str) -> NativeMemoryStore:
         if not self.profile.db_path.is_file():
             raise FileNotFoundError(
                 f"Profile database not initialized: {self.profile.db_path}. "
                 "Run `ensure_initialized()` / `init-profile` first."
             )
-        db = HoronDB(
-            db_path=self.profile.db_path,
+        self._auto_migrate_if_v1_locked()
+        store = NativeMemoryStore(
+            self.profile.db_path,
             session_id=session_id,
-            check_same_thread=False,
-            snapshot_mode=True,
-            plugins_enabled=False,
+            host=self.profile.host,
+            create_if_missing=False,
         )
-        _apply_sqlite_pragmas(db.conn)
-        db.conn.executescript(SIDECAR_SCHEMA_SQL)
-        db.touch_session(self.profile.host)
-        return db
+        store.init_schema()
+        store.touch_session()
+        return store
 
-    def _record_seen(self, session_id: str, concept_ids: list[int]) -> None:
-        if not concept_ids:
+    def _record_seen(self, session_id: str, memory_ids: list[int]) -> None:
+        if not memory_ids:
             return
         seen = self._session_seen.setdefault(session_id, [])
-        for cid in concept_ids:
-            if cid in seen:
-                seen.remove(cid)
-            seen.append(cid)
+        for mid in memory_ids:
+            if mid in seen:
+                seen.remove(mid)
+            seen.append(mid)
         if len(seen) > _MAX_SESSION_SEEN:
             del seen[:-_MAX_SESSION_SEEN]
 
     def _get_seen(self, session_id: str) -> list[int]:
         return list(self._session_seen.get(session_id, []))
 
-    def _bump_boot_revision_locked(self, db) -> int:
-        row = db.conn.execute(
-            "SELECT value FROM persona_memory_kv WHERE key = 'boot_revision'"
-        ).fetchone()
-        cur = int(row["value"]) if row and str(row["value"]).isdigit() else 0
-        nxt = cur + 1
-        db.conn.execute(
-            "INSERT INTO persona_memory_kv (key, value) VALUES ('boot_revision', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (str(nxt),),
-        )
-        db.conn.commit()
-        return nxt
-
-    def _get_boot_revision_locked(self, db) -> int:
-        row = db.conn.execute(
-            "SELECT value FROM persona_memory_kv WHERE key = 'boot_revision'"
-        ).fetchone()
-        return int(row["value"]) if row and str(row["value"]).isdigit() else 1
-
-    def _refresh_boot_cache_locked(self, db) -> dict[str, Any]:
+    def _refresh_boot_cache_locked(self, store: NativeMemoryStore) -> dict[str, Any]:
         """Write compact boot digest for the lightweight Node.js SessionStart/compact hook."""
-        boot_rev = self._get_boot_revision_locked(db)
-        total_row = db.conn.execute(
-            "SELECT COUNT(*) AS cnt FROM concepts c "
-            "LEFT JOIN persona_memory_meta m ON m.concept_id = c.id "
-            "WHERE COALESCE(m.archived, 0) = 0"
+        boot_rev = store.get_boot_revision()
+        total_row = store.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM memories WHERE archived = 0"
         ).fetchone()
         total_count = int(total_row["cnt"]) if total_row else 0
 
-        boot_rows = db.conn.execute(
-            "SELECT c.id, c.name, c.when_to_read, "
-            "COALESCE(m.kind, 'episode') AS kind, "
-            "COALESCE(m.world, ?) AS world, "
-            "COALESCE(m.cue_text, c.when_to_read, '') AS cue "
-            "FROM concepts c "
-            "JOIN concept_tags ct ON ct.concept_id = c.id AND ct.tag = 'boot' "
-            "LEFT JOIN persona_memory_meta m ON m.concept_id = c.id "
-            "WHERE COALESCE(m.archived, 0) = 0 "
-            "ORDER BY c.id ASC LIMIT 20",
-            (self.profile.default_world,),
+        boot_rows = store.conn.execute(
+            "SELECT id, name, kind, world, cue_text "
+            "FROM memories WHERE archived = 0 AND is_boot = 1 "
+            "ORDER BY id ASC LIMIT 20"
         ).fetchall()
 
-        commitment_rows = db.conn.execute(
-            "SELECT c.id, c.name, COALESCE(m.world, ?) AS world "
-            "FROM concepts c "
-            "JOIN persona_memory_meta m ON m.concept_id = c.id "
-            "WHERE m.kind = 'commitment' AND m.archived = 0 "
-            "ORDER BY c.updated_at DESC LIMIT 10",
-            (self.profile.default_world,),
+        commitment_rows = store.conn.execute(
+            "SELECT id, name, world "
+            "FROM memories WHERE archived = 0 AND kind = 'commitment' "
+            "ORDER BY updated_at DESC, id DESC LIMIT 10"
         ).fetchall()
 
         payload = {
-            "version": 1,
+            "version": 2,
+            "engine": ENGINE_NAME,
             "profile_id": self.profile.profile_id,
             "display_name": self.profile.display_name,
             "mode": self.profile.mode,
@@ -423,18 +251,18 @@ class PersonaMemoryBridge:
             "boot_nodes": [
                 {
                     "id": int(r["id"]),
-                    "name": r["name"],
-                    "kind": r["kind"],
-                    "world": r["world"],
-                    "cue": _snippet(r["cue"], 90),
+                    "name": str(r["name"]),
+                    "kind": str(r["kind"]),
+                    "world": str(r["world"]),
+                    "cue": snippet(r["cue_text"], 90),
                 }
                 for r in boot_rows
             ],
             "active_commitments": [
-                {"id": int(r["id"]), "name": r["name"], "world": r["world"]}
+                {"id": int(r["id"]), "name": str(r["name"]), "world": str(r["world"])}
                 for r in commitment_rows
             ],
-            "updated_at": _utc_now(),
+            "updated_at": utc_now(),
         }
 
         self.profile.state_dir.mkdir(parents=True, exist_ok=True)
@@ -444,103 +272,34 @@ class PersonaMemoryBridge:
         os.replace(tmp, cache_path)
         return payload
 
-    def _get_meta_map_locked(self, db, concept_ids: list[int]) -> dict[int, dict[str, Any]]:
-        if not concept_ids:
-            return {}
-        ph = ",".join("?" * len(concept_ids))
-        rows = db.conn.execute(
-            f"SELECT * FROM persona_memory_meta WHERE concept_id IN ({ph})",
-            concept_ids,
-        ).fetchall()
-        out: dict[int, dict[str, Any]] = {}
-        for r in rows:
-            out[int(r["concept_id"])] = {
-                "kind": r["kind"],
-                "world": r["world"],
-                "source": r["source"],
-                "host": r["host"],
-                "occurred_at": r["occurred_at"],
-                "confidence": r["confidence"],
-                "visibility": r["visibility"],
-                "importance": r["importance"],
-                "revision": int(r["revision"]),
-                "archived": bool(r["archived"]),
-                "cue_text": r["cue_text"] or "",
-                "updated_at": r["updated_at"],
-            }
-        return out
-
-    def _default_meta(self) -> dict[str, Any]:
-        return {
-            "kind": "episode",
-            "world": self.profile.default_world,
-            "source": "conversation",
-            "host": self.profile.host,
-            "occurred_at": None,
-            "confidence": "confirmed",
-            "visibility": "persona_private",
-            "importance": "medium",
-            "revision": 1,
-            "archived": False,
-            "cue_text": "",
-        }
-
-    def _ensure_tags_registered_locked(self, db, tags: list[str]) -> list[str]:
-        cleaned: list[str] = []
-        for raw in tags:
-            tag = _validate_tag(raw)
-            db.conn.execute(
-                "INSERT OR IGNORE INTO tags (name, source_concept_id) VALUES (?, NULL)",
-                (tag,),
-            )
-            cleaned.append(tag)
-        db.conn.commit()
-        return cleaned
-
-    def _sync_local_embedding_locked(self, db, concept_id: int, cue_text: str) -> bool:
-        """Compute and persist local ONNX embedding into Horon's concept_embeddings table."""
-        if not self.semantic_enabled or not cue_text.strip():
-            return False
+    def _compute_embedding_blob(self, doc_text: str) -> tuple[bytes, int] | None:
+        """Compute ONE rich-text ONNX embedding outside SQLite write locks."""
+        if not self.semantic_enabled or not doc_text.strip():
+            return None
         assert self._embedder is not None
-        from backend.embedding import embedding_to_blob
-
-        vec = self._embedder.embed([cue_text.strip()], is_query=False)[0]
-        blob = embedding_to_blob(vec)
-        with db.conn:
-            db.conn.execute(
-                """
-                INSERT INTO concept_embeddings (concept_id, embedding, embedding_model, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(concept_id) DO UPDATE SET
-                    embedding = excluded.embedding,
-                    embedding_model = excluded.embedding_model,
-                    updated_at = excluded.updated_at
-                """,
-                (concept_id, blob, self.profile.embedding_model_id, _utc_now()),
-            )
-        return True
+        vec = self._embedder.embed([doc_text.strip()], is_query=False)[0]
+        return embedding_to_blob(vec), len(vec)
 
     def _semantic_candidates_locked(
         self,
-        db,
+        store: NativeMemoryStore,
         query: str,
         *,
         is_query: bool = True,
         limit: int = 40,
     ) -> list[tuple[int, float]]:
-        """Local CPU ONNX cosine similarity search against concept_embeddings."""
+        """Local CPU ONNX cosine similarity search against memory_embeddings."""
         if not self.semantic_enabled or not query.strip():
             return []
         import numpy as np
 
         assert self._embedder is not None
-
         q_vec = np.asarray(self._embedder.embed([query.strip()], is_query=is_query)[0], dtype=np.float32)
         dims = len(q_vec)
         expected_bytes = dims * 4
 
-        rows = db.conn.execute(
-            "SELECT concept_id, embedding FROM concept_embeddings WHERE embedding_model = ?",
+        rows = store.conn.execute(
+            "SELECT memory_id, embedding FROM memory_embeddings WHERE embedding_model = ?",
             (self.profile.embedding_model_id,),
         ).fetchall()
         valid_ids: list[int] = []
@@ -548,7 +307,7 @@ class PersonaMemoryBridge:
         for r in rows:
             blob = r["embedding"]
             if isinstance(blob, (bytes, bytearray, memoryview)) and len(blob) == expected_bytes:
-                valid_ids.append(int(r["concept_id"]))
+                valid_ids.append(int(r["memory_id"]))
                 valid_blobs.append(bytes(blob))
 
         if not valid_ids:
@@ -574,24 +333,19 @@ class PersonaMemoryBridge:
         include_protocol: bool = True,
     ) -> dict[str, Any]:
         """Load startup (`boot`) memories, active commitments, and recent updates."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(session_id)
-            try:
-                boot_overview = db.get_all_concepts_overview(tag_expr="boot")
-                boot_ids = [int(o["id"]) for o in boot_overview]
-                meta_map = self._get_meta_map_locked(db, boot_ids)
+        with self._lock:
+            with self._open_store(session_id) as store:
+                boot_rows = store.conn.execute(
+                    "SELECT id FROM memories WHERE archived = 0 AND is_boot = 1 ORDER BY id ASC"
+                ).fetchall()
+                boot_ids = [int(r["id"]) for r in boot_rows]
 
-                active_boot_ids = [cid for cid in boot_ids if not meta_map.get(cid, {}).get("archived")]
                 boot_nodes: list[dict[str, Any]] = []
                 total_chars = 0
                 truncated = False
-
-                read_results = []
-                for cid in active_boot_ids:
-                    res = db.read_concept(cid)
-                    read_results.append(res)
-                    meta = meta_map.get(cid, self._default_meta())
-                    body = res.content or ""
+                for mid in boot_ids:
+                    rec = store.read_memory_record(mid, suggestion_limit=5)
+                    body = rec["content"]
                     if total_chars + len(body) > self.profile.max_boot_chars:
                         remain = max(0, self.profile.max_boot_chars - total_chars)
                         body = body[:remain].rstrip() + ("\n…[truncated]" if remain > 0 else "[truncated]")
@@ -599,74 +353,53 @@ class PersonaMemoryBridge:
                     total_chars += len(body)
                     boot_nodes.append(
                         {
-                            "id": res.id,
-                            "name": res.name,
-                            "when_to_read": meta.get("cue_text") or res.when_to_read or "",
+                            "id": rec["id"],
+                            "name": rec["name"],
+                            "when_to_read": rec["when_to_read"],
                             "content": body,
-                            "tags": res.tags,
-                            "aliases": res.aliases,
-                            "meta": meta,
+                            "tags": rec["tags"],
+                            "aliases": rec["aliases"],
+                            "meta": rec["meta"],
                             "related": [
-                                {"id": s.concept_id, "name": s.concept_name, "when_to_read": s.when_to_read or ""}
-                                for s in res.suggested_next[:5]
+                                {"id": s["id"], "name": s["name"], "when_to_read": s["when_to_read"]}
+                                for s in rec["suggested_next"][:5]
                             ],
                         }
                     )
 
-                if read_results:
+                if boot_ids:
                     try:
-                        db.record_transition([r.id for r in read_results])
+                        store.record_transition(boot_ids)
                     except Exception:
                         pass
-                    self._record_seen(session_id, [r.id for r in read_results])
+                    self._record_seen(session_id, boot_ids)
 
-                commit_rows = db.conn.execute(
-                    "SELECT c.id, c.name, c.when_to_read, m.world, m.occurred_at, m.importance "
-                    "FROM concepts c JOIN persona_memory_meta m ON m.concept_id = c.id "
-                    "WHERE m.kind = 'commitment' AND m.archived = 0 "
-                    "ORDER BY c.updated_at DESC LIMIT 10"
+                commit_rows = store.conn.execute(
+                    "SELECT id, name, cue_text, world, occurred_at, importance "
+                    "FROM memories WHERE kind = 'commitment' AND archived = 0 "
+                    "ORDER BY updated_at DESC, id DESC LIMIT 10"
                 ).fetchall()
                 commitments = [
                     {
                         "id": int(r["id"]),
-                        "name": r["name"],
-                        "world": r["world"],
+                        "name": str(r["name"]),
+                        "world": str(r["world"]),
                         "occurred_at": r["occurred_at"],
-                        "importance": r["importance"],
-                        "when_to_read": r["when_to_read"] or "",
+                        "importance": str(r["importance"]),
+                        "when_to_read": str(r["cue_text"] or ""),
                     }
                     for r in commit_rows
                 ]
 
-                recent_raw = db.recent_mutations(max(1, min(recent_limit, 20))) if recent_limit > 0 else []
-                recent_ids = [int(r["concept_id"]) for r in recent_raw if not r.get("deleted")]
-                recent_meta = self._get_meta_map_locked(db, recent_ids)
-                recent_items = []
-                for r in recent_raw:
-                    if r.get("deleted"):
-                        continue
-                    cid = int(r["concept_id"])
-                    m = recent_meta.get(cid, self._default_meta())
-                    if m.get("archived"):
-                        continue
-                    recent_items.append(
-                        {
-                            "id": cid,
-                            "name": r["name"],
-                            "last_at": r["last_at"],
-                            "when_to_read": m.get("cue_text") or r.get("when_to_read") or "",
-                            "kind": m.get("kind"),
-                            "world": m.get("world"),
-                        }
-                    )
-
-                cache = self._refresh_boot_cache_locked(db)
-                db.log_action(command="memory_boot", sub_action=f"boot={len(boot_nodes)}")
+                recent_items = store.recent_mutations(recent_limit) if recent_limit > 0 else []
+                cache = self._refresh_boot_cache_locked(store)
+                store.log_action("memory_boot", sub_action=f"boot={len(boot_nodes)}")
 
                 result: dict[str, Any] = {
                     "ok": True,
                     "profile_id": self.profile.profile_id,
                     "display_name": self.profile.display_name,
+                    "engine": ENGINE_NAME,
                     "mode": self.profile.mode,
                     "semantic_enabled": self.semantic_enabled,
                     "total_memories": cache["total_count"],
@@ -681,129 +414,6 @@ class PersonaMemoryBridge:
                     if manual_path.is_file():
                         result["protocol_hint"] = manual_path.read_text(encoding="utf-8").strip()
                 return result
-            finally:
-                db.close()
-
-    def _fallback_cjk_keyword_search_locked(
-        self,
-        db,
-        clean_query: str,
-        *,
-        tag_expr: str | None,
-        limit: int,
-    ) -> tuple[dict[int, float], dict[int, str]]:
-        """Token-based CJK keyword fallback for unspaced Chinese sentences."""
-        tokens = _extract_cjk_search_tokens(clean_query)
-        if not tokens:
-            return {}, {}
-
-        allowed_ids: set[int] | None = None
-        if tag_expr:
-            allowed_ids = {int(o["id"]) for o in db.get_all_concepts_overview(tag_expr=tag_expr)}
-            if not allowed_ids:
-                return {}, {}
-
-        rows = db.conn.execute(
-            "SELECT id, name, when_to_read, content FROM concepts"
-        ).fetchall()
-        aliases_by_id: dict[int, list[str]] = {}
-        for ar in db.conn.execute("SELECT concept_id, alias FROM aliases").fetchall():
-            aliases_by_id.setdefault(int(ar["concept_id"]), []).append(ar["alias"])
-
-        # Prefer longer/distinct non-overlapping matches to prevent weak 1-bigram false positives.
-        distinct_token_count = len(tokens)
-        min_hits = 2 if distinct_token_count >= 4 else 1
-
-        scored: list[tuple[float, int, str]] = []
-        for r in rows:
-            cid = int(r["id"])
-            if allowed_ids is not None and cid not in allowed_ids:
-                continue
-            name_l = (r["name"] or "").lower()
-            alias_l = " ".join(aliases_by_id.get(cid, [])).lower()
-            cue_l = (r["when_to_read"] or "").lower()
-            body_l = (r["content"] or "").lower()
-
-            matched_tokens: list[str] = []
-            weight_sum = 0.0
-            first_match_field = ""
-            first_match_tok = ""
-            for tok in tokens:
-                w = 0.0
-                fld = ""
-                if tok in name_l or tok in alias_l:
-                    w = 2.0
-                    fld = "name"
-                elif tok in cue_l:
-                    w = 1.3
-                    fld = "cue"
-                elif tok in body_l:
-                    w = 1.0
-                    fld = "body"
-                if w > 0:
-                    matched_tokens.append(tok)
-                    weight_sum += w
-                    if not first_match_tok:
-                        first_match_tok = tok
-                        first_match_field = fld
-
-            if len(matched_tokens) < min_hits:
-                continue
-            # Count distinct non-substring matched tokens so e.g. "新玩意"+"新玩"+"玩意" counts cleanly
-            unique_core = [
-                t for t in matched_tokens
-                if not any(other != t and t in other for other in matched_tokens)
-            ]
-            # Require either >=2 distinct core tokens (when query is long) or a >=3-char core phrase
-            if distinct_token_count >= 5 and len(unique_core) < 2 and max(len(t) for t in unique_core) < 3:
-                continue
-
-            coverage = min(1.0, len(matched_tokens) / max(1, min(distinct_token_count, 6)))
-            field_bonus = min(0.10, (weight_sum / max(1, len(matched_tokens)) - 1.0) * 0.08)
-            kw_score = min(0.60, 0.24 + 0.30 * coverage + max(0.0, field_bonus))
-
-            src_text = (
-                (r["content"] or "")
-                if first_match_field == "body"
-                else ((r["when_to_read"] or "") if first_match_field == "cue" else (r["content"] or r["name"] or ""))
-            )
-            snippet = _snippet_around(src_text, first_match_tok, 160)
-            scored.append((kw_score, cid, snippet))
-
-        scored.sort(key=lambda x: (-x[0], x[1]))
-        out_scores: dict[int, float] = {}
-        out_snippets: dict[int, str] = {}
-        for sc, cid, snip in scored[:limit]:
-            out_scores[cid] = sc
-            out_snippets[cid] = snip
-        return out_scores, out_snippets
-
-    def _purge_partial_concept_locked(self, db, concept_id: int) -> None:
-        """Best-effort cleanup if a multi-step create fails midway after concepts INSERT."""
-        try:
-            alias_rows = db.conn.execute(
-                "SELECT alias FROM aliases WHERE concept_id = ?", (concept_id,)
-            ).fetchall()
-            alias_list = [str(r["alias"]) for r in alias_rows]
-            with db.conn:
-                if alias_list:
-                    ph = ",".join("?" * len(alias_list))
-                    db.conn.execute(
-                        f"DELETE FROM concept_name_embeddings WHERE alias IN ({ph})", alias_list
-                    )
-                for sql in (
-                    "DELETE FROM concept_embeddings WHERE concept_id = ?",
-                    "DELETE FROM concept_tags WHERE concept_id = ?",
-                    "DELETE FROM aliases WHERE concept_id = ?",
-                    "DELETE FROM snapshots WHERE concept_id = ?",
-                    "DELETE FROM persona_memory_idempotency WHERE concept_id = ?",
-                    "DELETE FROM persona_memory_meta WHERE concept_id = ?",
-                    "DELETE FROM cli_audit_log WHERE concept_id = ?",
-                    "DELETE FROM concepts WHERE id = ?",
-                ):
-                    db.conn.execute(sql, (concept_id,))
-        except Exception:
-            pass
 
     def memory_search(
         self,
@@ -819,7 +429,7 @@ class PersonaMemoryBridge:
         exclude_ids: list[int] | None = None,
         include_archived: bool = False,
     ) -> dict[str, Any]:
-        """Hybrid search (keyword + local CPU ONNX semantic) with metadata filtering & tech demotion."""
+        """Hybrid search (native FTS5 CJK keyword + local CPU ONNX semantic) with metadata filtering."""
         clean_query = (query or "").strip()
         if not clean_query and not tag and not world and not kind:
             raise ValueError("Provide at least one of query, tag, world, or kind.")
@@ -829,39 +439,35 @@ class PersonaMemoryBridge:
             raise ValueError(f"Invalid kind {kind!r}; allowed: {sorted(VALID_KINDS)}")
         limit = max(1, min(int(limit), 30))
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(session_id)
-            try:
-                scores: dict[int, float] = {}
+        with self._lock:
+            with self._open_store(session_id) as store:
                 kw_scores: dict[int, float] = {}
                 sem_scores: dict[int, float] = {}
                 kw_snippets: dict[int, str] = {}
 
-                # 1. Keyword / Tag retrieval
+                allowed_by_tag: set[int] | None = None
+                if tag:
+                    allowed_by_tag = store.get_ids_by_tag_expr(tag)
+
+                # 1. Native FTS5 Keyword / Tag retrieval
                 if mode in ("hybrid", "keyword"):
                     if clean_query:
-                        kw_hits = db.search_concepts(clean_query, tag_expr=tag, limit=max(limit * 6, 40))
-                        for idx, hit in enumerate(kw_hits):
-                            cid = int(hit.concept_id)
-                            rank_score = 0.65 - min(idx, 30) * 0.012
-                            kw_scores[cid] = max(0.25, rank_score)
-                            if hit.matches and hit.matches[0].snippet:
-                                kw_snippets[cid] = hit.matches[0].snippet
-                        # Unspaced Chinese sentence fallback so CJK natural queries also trigger keyword_hit
-                        if _HAS_CJK_RE.search(clean_query) and len(clean_query) >= 4 and len(kw_scores) < limit:
-                            fb_scores, fb_snips = self._fallback_cjk_keyword_search_locked(
-                                db, clean_query, tag_expr=tag, limit=max(limit * 4, 30)
-                            )
-                            for cid, sc in fb_scores.items():
-                                if cid not in kw_scores or sc > kw_scores[cid]:
-                                    kw_scores[cid] = sc
-                                if cid not in kw_snippets and cid in fb_snips:
-                                    kw_snippets[cid] = fb_snips[cid]
+                        kw_scores, kw_snippets = store.search_keyword_fts(
+                            clean_query, tag_expr=tag, limit=max(limit * 6, 40)
+                        )
                     else:
-                        overview = db.get_all_concepts_overview(tag_expr=tag)
-                        for idx, item in enumerate(overview[: max(limit * 6, 60)]):
-                            cid = int(item["id"])
-                            kw_scores[cid] = max(0.20, 0.50 - idx * 0.005)
+                        if allowed_by_tag is not None:
+                            ordered_ids = sorted(allowed_by_tag)[: max(limit * 6, 60)]
+                        else:
+                            ordered_ids = [
+                                int(r["id"])
+                                for r in store.conn.execute(
+                                    "SELECT id FROM memories ORDER BY updated_at DESC, id DESC LIMIT ?",
+                                    (max(limit * 6, 60),),
+                                ).fetchall()
+                            ]
+                        for idx, mid in enumerate(ordered_ids):
+                            kw_scores[mid] = max(0.20, 0.50 - idx * 0.005)
 
                 # 2. Local ONNX semantic retrieval (asymmetric query instruction)
                 used_semantic = False
@@ -875,19 +481,14 @@ class PersonaMemoryBridge:
                     else:
                         used_semantic = True
                         sem_hits = self._semantic_candidates_locked(
-                            db, clean_query, is_query=True, limit=max(limit * 6, 50)
+                            store, clean_query, is_query=True, limit=max(limit * 6, 50)
                         )
-                        for cid, sim in sem_hits:
-                            sem_scores[cid] = sim
-
-                # Tag filter enforcement when semantic hits came in alongside a tag expression
-                allowed_by_tag: set[int] | None = None
-                if tag:
-                    allowed_by_tag = {int(o["id"]) for o in db.get_all_concepts_overview(tag_expr=tag)}
+                        for mid, sim in sem_hits:
+                            sem_scores[mid] = sim
 
                 candidate_ids = sorted(set(kw_scores) | set(sem_scores))
                 if allowed_by_tag is not None:
-                    candidate_ids = [cid for cid in candidate_ids if cid in allowed_by_tag]
+                    candidate_ids = [mid for mid in candidate_ids if mid in allowed_by_tag]
 
                 if not candidate_ids:
                     return {
@@ -899,20 +500,11 @@ class PersonaMemoryBridge:
                     }
 
                 ph = ",".join("?" * len(candidate_ids))
-                concept_rows = db.conn.execute(
-                    f"SELECT id, name, when_to_read, content, updated_at FROM concepts WHERE id IN ({ph})",
-                    candidate_ids,
+                mem_rows = store.conn.execute(
+                    f"SELECT * FROM memories WHERE id IN ({ph})", candidate_ids
                 ).fetchall()
-                concept_map = {int(r["id"]): r for r in concept_rows}
-                meta_map = self._get_meta_map_locked(db, candidate_ids)
-
-                tag_rows = db.conn.execute(
-                    f"SELECT concept_id, tag FROM concept_tags WHERE concept_id IN ({ph})",
-                    candidate_ids,
-                ).fetchall()
-                tags_by_id: dict[int, list[str]] = {}
-                for tr in tag_rows:
-                    tags_by_id.setdefault(int(tr["concept_id"]), []).append(tr["tag"])
+                mem_map = {int(r["id"]): r for r in mem_rows}
+                tags_by_id, _ = store.get_tags_and_aliases(candidate_ids)
 
                 query_is_tech = bool(TECH_NOISE_RE.search(clean_query))
                 apply_tech_demotion = (
@@ -921,66 +513,63 @@ class PersonaMemoryBridge:
                     and (world is None or world != "work")
                 )
                 requesting_boot_tag = bool(tag and re.search(r"\bboot\b", tag))
-                query_bigrams = _char_bigrams(clean_query) if mode == "hybrid" else set()
+                query_bigrams = char_bigrams(clean_query) if mode == "hybrid" else set()
 
                 excluded_set: set[int] = set(int(x) for x in (exclude_ids or []))
                 if exclude_seen:
                     excluded_set.update(self._get_seen(session_id))
 
                 ranked: list[dict[str, Any]] = []
-                for cid in candidate_ids:
-                    row = concept_map.get(cid)
+                for mid in candidate_ids:
+                    row = mem_map.get(mid)
                     if row is None:
                         continue
-                    meta = meta_map.get(cid, self._default_meta())
-                    if not include_archived and meta.get("archived"):
+                    meta = store.row_to_meta(row)
+                    if not include_archived and meta["archived"]:
                         continue
-                    if world is not None and meta.get("world") != world:
+                    if world is not None and meta["world"] != world:
                         continue
-                    if kind is not None and meta.get("kind") != kind:
+                    if kind is not None and meta["kind"] != kind:
                         continue
 
-                    kw_s = kw_scores.get(cid, 0.0)
-                    sem_s = sem_scores.get(cid, 0.0)
+                    kw_s = kw_scores.get(mid, 0.0)
+                    sem_s = sem_scores.get(mid, 0.0)
                     if mode == "semantic":
                         base = sem_s
                     elif mode == "keyword":
                         base = kw_s
                     else:
                         if kw_s > 0 and sem_s > 0:
-                            # Monotonic hybrid fusion: hitting BOTH semantic and keyword
-                            # must strictly boost above single-channel semantic score.
                             base = max(sem_s, kw_s * 0.85) + min(0.16, kw_s * 0.28)
                         elif sem_s > 0:
                             lex_bonus = 0.0
                             if len(query_bigrams) >= 4:
-                                doc_bigrams = _char_bigrams(f"{row['name']} {(row['content'] or '')[:400]}")
-                                if doc_bigrams:
-                                    lex_bonus = min(0.10, (len(query_bigrams & doc_bigrams) / len(query_bigrams)) * 0.35)
+                                doc_bg = char_bigrams(f"{row['name']} {(row['content'] or '')[:400]}")
+                                if doc_bg:
+                                    lex_bonus = min(
+                                        0.10, (len(query_bigrams & doc_bg) / len(query_bigrams)) * 0.35
+                                    )
                             base = sem_s + lex_bonus
                         else:
                             base = kw_s * 0.85
 
-                    imp_boost = IMPORTANCE_BOOST.get(meta.get("importance", "medium"), 0.0)
-                    node_tags = tags_by_id.get(cid, [])
+                    imp_boost = IMPORTANCE_BOOST.get(meta["importance"], 0.0)
+                    node_tags = tags_by_id.get(mid, [])
                     boot_penalty = 0.0
-                    if "boot" in node_tags and not requesting_boot_tag:
-                        if cid not in kw_scores:
+                    if (bool(row["is_boot"]) or "boot" in node_tags) and not requesting_boot_tag:
+                        if mid not in kw_scores:
                             boot_penalty = BOOT_SEARCH_PENALTY_SEMANTIC
-                        elif not clean_query or clean_query.lower() not in row["name"].lower():
+                        elif not clean_query or clean_query.lower() not in str(row["name"]).lower():
                             boot_penalty = BOOT_SEARCH_PENALTY_KEYWORD
 
                     demote = 0.0
                     if apply_tech_demotion:
-                        node_world = meta.get("world")
-                        node_kind = meta.get("kind", "episode")
+                        node_world = meta["world"]
+                        node_kind = meta["kind"]
                         if node_world == "work":
                             demote = TECH_WORK_WORLD_PENALTY
                         elif node_kind not in NON_TECH_PROTECTED_KINDS:
-                            # Only gently demote non-work episode/commitment entries that look
-                            # like misplaced troubleshooting logs (title/cue + multi-term density),
-                            # so daily life memories casually mentioning coding/bugs are never penalized.
-                            title_cue = f"{row['name']} {meta.get('cue_text') or row['when_to_read'] or ''}"
+                            title_cue = f"{row['name']} {row['cue_text'] or ''}"
                             haystack = f"{title_cue} {(row['content'] or '')[:240]}"
                             title_hits = {m.group(0).lower() for m in TECH_NOISE_RE.finditer(title_cue)}
                             body_hits = {m.group(0).lower() for m in TECH_NOISE_RE.finditer(haystack)}
@@ -988,19 +577,18 @@ class PersonaMemoryBridge:
                                 demote = TECH_DAILY_LEAK_PENALTY
 
                     final_score = base + imp_boost + boot_penalty + demote
-                    scores[cid] = final_score
                     ranked.append(
                         {
-                            "id": cid,
-                            "name": row["name"],
-                            "when_to_read": meta.get("cue_text") or row["when_to_read"] or "",
-                            "snippet": kw_snippets.get(cid) or _snippet(row["content"], 160),
-                            "tags": sorted(tags_by_id.get(cid, [])),
+                            "id": mid,
+                            "name": str(row["name"]),
+                            "when_to_read": str(row["cue_text"] or ""),
+                            "snippet": kw_snippets.get(mid) or snippet(row["content"], 160),
+                            "tags": sorted(node_tags),
                             "meta": meta,
                             "score": round(final_score, 4),
-                            "semantic_similarity": round(sem_s, 4) if cid in sem_scores else None,
-                            "keyword_hit": cid in kw_scores,
-                            "already_seen_in_session": cid in excluded_set,
+                            "semantic_similarity": round(sem_s, 4) if mid in sem_scores else None,
+                            "keyword_hit": mid in kw_scores,
+                            "already_seen_in_session": mid in excluded_set,
                         }
                     )
 
@@ -1011,14 +599,13 @@ class PersonaMemoryBridge:
                     selected = unseen[:limit]
                     fallback_used = False
                 elif excluded_set and not unseen:
-                    # CME-style fallback: never return empty purely due to seen-history exclusion.
                     selected = ranked[:limit]
                     fallback_used = True
                 else:
                     selected = ranked[:limit]
                     fallback_used = False
 
-                db.log_action(command="memory_search", sub_action=f"{mode}:{len(selected)}")
+                store.log_action("memory_search", sub_action=f"{mode}:{len(selected)}")
                 return {
                     "ok": True,
                     "query": clean_query,
@@ -1027,8 +614,6 @@ class PersonaMemoryBridge:
                     "dedup_fallback_used": fallback_used,
                     "results": selected,
                 }
-            finally:
-                db.close()
 
     def memory_read(
         self,
@@ -1036,53 +621,47 @@ class PersonaMemoryBridge:
         *,
         ids_or_names: list[str | int],
     ) -> dict[str, Any]:
-        """Batch read one or more memories with associative `[ YOU MAY ALSO NEED ]` suggestions."""
+        """Batch read one or more memories with associative `you_may_also_need` suggestions."""
         if not ids_or_names:
             raise ValueError("ids_or_names must contain at least one memory ID or name.")
         if len(ids_or_names) > 15:
             raise ValueError("Cannot read more than 15 memories in a single call.")
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(session_id)
-            try:
-                reads = [db.read_concept(target) for target in ids_or_names]
-                cids = [r.id for r in reads]
-                meta_map = self._get_meta_map_locked(db, cids)
+        with self._lock:
+            with self._open_store(session_id) as store:
+                reads = [store.read_memory_record(target, suggestion_limit=6) for target in ids_or_names]
+                mids = [r["id"] for r in reads]
 
                 try:
-                    db.record_transition(cids)
+                    store.record_transition(mids)
                 except Exception:
                     pass
-                self._record_seen(session_id, cids)
-                for r in reads:
-                    db.log_action(command="read_concept", concept_id=r.id, concept_name=r.name)
+                self._record_seen(session_id, mids)
 
-                items = []
-                for r in reads:
-                    meta = meta_map.get(r.id, self._default_meta())
-                    items.append(
-                        {
-                            "id": r.id,
-                            "name": r.name,
-                            "when_to_read": meta.get("cue_text") or r.when_to_read or "",
-                            "content": r.content or "",
-                            "tags": r.tags,
-                            "aliases": r.aliases,
-                            "meta": meta,
-                            "you_may_also_need": [
-                                {
-                                    "id": s.concept_id,
-                                    "name": s.concept_name,
-                                    "when_to_read": s.when_to_read or "",
-                                    "weight": round(float(s.weight), 3),
-                                }
-                                for s in r.suggested_next[:6]
-                            ],
-                        }
-                    )
+                batch_key = f"batch:{uuid.uuid4().hex[:8]}" if len(reads) > 1 else None
+                with store.conn:
+                    for r in reads:
+                        store.log_action_in_tx(
+                            "read_memory",
+                            memory_id=r["id"],
+                            memory_name=r["name"],
+                            sub_action=batch_key,
+                        )
+
+                items = [
+                    {
+                        "id": r["id"],
+                        "name": r["name"],
+                        "when_to_read": r["when_to_read"],
+                        "content": r["content"],
+                        "tags": r["tags"],
+                        "aliases": r["aliases"],
+                        "meta": r["meta"],
+                        "you_may_also_need": r["suggested_next"][:6],
+                    }
+                    for r in reads
+                ]
                 return {"ok": True, "count": len(items), "memories": items}
-            finally:
-                db.close()
 
     def memory_remember(
         self,
@@ -1104,16 +683,12 @@ class PersonaMemoryBridge:
         idempotency_key: str | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Store a new structured memory with 3-tier deduplication and local-only embedding."""
-        clean_name = (name or "").strip()
+        """Atomically store a new memory with 3-tier deduplication and single-pass local ONNX embedding."""
+        clean_name = validate_name(name)
         clean_content = (content or "").strip()
-        clean_cue = (when_to_read or "").strip()
-        if not clean_name:
-            raise ValueError("name cannot be empty.")
         if not clean_content:
             raise ValueError("content cannot be empty.")
-        if not clean_cue:
-            raise ValueError("when_to_read cannot be empty.")
+        clean_cue = validate_when_to_read(when_to_read)
         if kind not in VALID_KINDS:
             raise ValueError(f"Invalid kind {kind!r}; allowed: {sorted(VALID_KINDS)}")
         if importance not in VALID_IMPORTANCES:
@@ -1124,124 +699,128 @@ class PersonaMemoryBridge:
             raise ValueError(f"Invalid source {source!r}; allowed: {sorted(VALID_SOURCES)}")
         if visibility not in VALID_VISIBILITIES:
             raise ValueError(f"Invalid visibility {visibility!r}; allowed: {sorted(VALID_VISIBILITIES)}")
-        clean_world = _normalize_world(world, self.profile.default_world)
+        clean_world = normalize_world(world, self.profile.default_world)
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(session_id)
-            try:
+        tag_list: list[str] = []
+        for raw_t in tags or []:
+            vt = validate_tag(raw_t)
+            if vt not in tag_list:
+                tag_list.append(vt)
+        is_boot = bool(boot) or ("boot" in tag_list)
+        if is_boot and "boot" not in tag_list:
+            tag_list.append("boot")
+
+        clean_aliases: list[str] = []
+        for raw_a in aliases or []:
+            if not str(raw_a).strip():
+                continue
+            va = validate_name(str(raw_a))
+            if va != clean_name and va not in clean_aliases:
+                clean_aliases.append(va)
+
+        with self._lock:
+            with self._open_store(session_id) as store:
                 # Tier 0: Idempotency key
-                if idempotency_key:
-                    idem_key = idempotency_key.strip()
-                    if idem_key:
-                        row = db.conn.execute(
-                            "SELECT concept_id FROM persona_memory_idempotency WHERE idempotency_key = ?",
-                            (idem_key,),
-                        ).fetchone()
-                        if row:
-                            cid = int(row["concept_id"])
-                            meta = self._get_meta_map_locked(db, [cid]).get(cid, self._default_meta())
-                            existing = db.read_concept(cid)
-                            return {
-                                "ok": True,
-                                "action": "idempotent_hit",
-                                "id": cid,
-                                "name": existing.name,
-                                "revision": meta.get("revision", 1),
-                                "meta": meta,
-                            }
+                clean_idem = (idempotency_key or "").strip()
+                if clean_idem:
+                    idem_row = store.conn.execute(
+                        "SELECT memory_id FROM memory_idempotency WHERE idempotency_key = ?",
+                        (clean_idem,),
+                    ).fetchone()
+                    if idem_row is not None:
+                        mid = int(idem_row["memory_id"])
+                        rec = store.read_memory_record(mid, suggestion_limit=0)
+                        return {
+                            "ok": True,
+                            "action": "idempotent_hit",
+                            "id": mid,
+                            "name": rec["name"],
+                            "revision": rec["meta"]["revision"],
+                            "meta": rec["meta"],
+                        }
 
-                chash = _content_hash(clean_name, clean_content, clean_world)
+                chash = content_hash(clean_name, clean_content, clean_world)
 
-                # Tier 1: Exact name/alias or exact content hash
+                # Tier 1 + 2 + 3 deduplication
                 if not force:
-                    hash_row = db.conn.execute(
-                        "SELECT m.concept_id, c.name, m.revision "
-                        "FROM persona_memory_meta m JOIN concepts c ON c.id = m.concept_id "
-                        "WHERE m.content_hash = ? AND m.archived = 0 LIMIT 1",
+                    hash_row = store.conn.execute(
+                        "SELECT id, name, revision FROM memories WHERE content_hash = ? AND archived = 0 LIMIT 1",
                         (chash,),
                     ).fetchone()
-                    if hash_row:
+                    if hash_row is not None:
                         return {
                             "ok": True,
                             "action": "dedup_exact",
-                            "id": int(hash_row["concept_id"]),
-                            "name": hash_row["name"],
+                            "id": int(hash_row["id"]),
+                            "name": str(hash_row["name"]),
                             "revision": int(hash_row["revision"]),
                             "note": "Identical memory already exists; skipped duplicate write.",
                         }
 
-                    alias_row = db.conn.execute(
-                        "SELECT a.concept_id, c.name, COALESCE(m.revision, 1) AS revision "
-                        "FROM aliases a JOIN concepts c ON c.id = a.concept_id "
-                        "LEFT JOIN persona_memory_meta m ON m.concept_id = a.concept_id "
+                    alias_row = store.conn.execute(
+                        "SELECT a.memory_id, m.name, m.revision "
+                        "FROM memory_aliases a JOIN memories m ON m.id = a.memory_id "
                         "WHERE a.alias = ?",
                         (clean_name,),
                     ).fetchone()
-                    if alias_row:
+                    if alias_row is not None:
                         return {
                             "ok": True,
                             "action": "duplicate_suspected",
                             "reason": "name_exists",
                             "candidates": [
                                 {
-                                    "id": int(alias_row["concept_id"]),
-                                    "name": alias_row["name"],
+                                    "id": int(alias_row["memory_id"]),
+                                    "name": str(alias_row["name"]),
                                     "revision": int(alias_row["revision"]),
                                 }
                             ],
                             "note": "A memory with this name/alias already exists; use memory_revise to update it or pick a distinct name.",
                         }
 
-                    # Tier 2 (text bigram Jaccard) + Tier 3 (local ONNX cosine similarity)
                     suspects: dict[int, dict[str, Any]] = {}
-                    new_bg = _char_bigrams(f"{clean_name} {clean_content}")
-                    same_world_rows = db.conn.execute(
-                        "SELECT c.id, c.name, c.content, m.revision, m.cue_text "
-                        "FROM concepts c JOIN persona_memory_meta m ON m.concept_id = c.id "
-                        "WHERE m.world = ? AND m.archived = 0",
+                    new_bg = char_bigrams(f"{clean_name} {clean_content}")
+                    same_world_rows = store.conn.execute(
+                        "SELECT id, name, content, revision FROM memories WHERE world = ? AND archived = 0",
                         (clean_world,),
                     ).fetchall()
                     for r in same_world_rows:
-                        sim_txt = _jaccard(new_bg, _char_bigrams(f"{r['name']} {r['content'] or ''}"))
+                        sim_txt = jaccard(new_bg, char_bigrams(f"{r['name']} {r['content'] or ''}"))
                         if sim_txt >= 0.78:
                             suspects[int(r["id"])] = {
                                 "id": int(r["id"]),
-                                "name": r["name"],
+                                "name": str(r["name"]),
                                 "revision": int(r["revision"]),
                                 "text_similarity": round(sim_txt, 3),
-                                "snippet": _snippet(r["content"], 120),
+                                "snippet": snippet(r["content"], 120),
                             }
 
                     if self.semantic_enabled:
-                        vec_hits = self._semantic_candidates_locked(db, clean_cue, is_query=False, limit=5)
-                        if vec_hits:
-                            hit_ids = [cid for cid, sim in vec_hits if sim >= 0.90]
-                            if hit_ids:
-                                meta_hits = self._get_meta_map_locked(db, hit_ids)
-                                ph = ",".join("?" * len(hit_ids))
-                                rows_map = {
-                                    int(r["id"]): r
-                                    for r in db.conn.execute(
-                                        f"SELECT id, name, content FROM concepts WHERE id IN ({ph})",
-                                        hit_ids,
-                                    ).fetchall()
-                                }
-                                for cid, sim in vec_hits:
-                                    if cid not in rows_map:
-                                        continue
-                                    m = meta_hits.get(cid, self._default_meta())
-                                    if m.get("archived") or m.get("world") != clean_world:
-                                        continue
-                                    entry = suspects.setdefault(
-                                        cid,
-                                        {
-                                            "id": cid,
-                                            "name": rows_map[cid]["name"],
-                                            "revision": m.get("revision", 1),
-                                            "snippet": _snippet(rows_map[cid]["content"], 120),
-                                        },
-                                    )
-                                    entry["vector_similarity"] = round(sim, 3)
+                        vec_hits = self._semantic_candidates_locked(store, clean_cue, is_query=False, limit=5)
+                        hit_ids = [mid for mid, sim in vec_hits if sim >= 0.90]
+                        if hit_ids:
+                            ph = ",".join("?" * len(hit_ids))
+                            rows_map = {
+                                int(r["id"]): r
+                                for r in store.conn.execute(
+                                    f"SELECT id, name, content, world, revision, archived FROM memories WHERE id IN ({ph})",
+                                    hit_ids,
+                                ).fetchall()
+                            }
+                            for mid, sim in vec_hits:
+                                row = rows_map.get(mid)
+                                if row is None or bool(row["archived"]) or row["world"] != clean_world:
+                                    continue
+                                entry = suspects.setdefault(
+                                    mid,
+                                    {
+                                        "id": mid,
+                                        "name": str(row["name"]),
+                                        "revision": int(row["revision"]),
+                                        "snippet": snippet(row["content"], 120),
+                                    },
+                                )
+                                entry["vector_similarity"] = round(sim, 3)
 
                     if suspects:
                         return {
@@ -1256,132 +835,112 @@ class PersonaMemoryBridge:
                             ),
                         }
 
-                # Pre-flight validation of name, cue, tags, and aliases BEFORE any DB writes
-                from backend._db_common import _validate_name, _validate_when_to_read
-
-                clean_name = _validate_name(clean_name)
-                clean_cue = _validate_when_to_read(clean_cue)
-
-                tag_list: list[str] = []
-                for raw_t in tags or []:
-                    vt = _validate_tag(raw_t)
-                    if vt not in tag_list:
-                        tag_list.append(vt)
-                if boot and "boot" not in tag_list:
-                    tag_list.append("boot")
-
-                clean_aliases: list[str] = []
-                for raw_a in aliases or []:
-                    if not str(raw_a).strip():
-                        continue
-                    va = _validate_name(str(raw_a))
-                    if va != clean_name and va not in clean_aliases:
-                        clean_aliases.append(va)
-
-                all_candidate_names = [clean_name, *clean_aliases]
-                ph_names = ",".join("?" * len(all_candidate_names))
-                existing_alias_rows = db.conn.execute(
-                    f"SELECT a.alias, a.concept_id, c.name AS owner_name "
-                    f"FROM aliases a LEFT JOIN concepts c ON c.id = a.concept_id "
-                    f"WHERE a.alias IN ({ph_names})",
-                    all_candidate_names,
+                # Pre-flight name/alias clash check before computing embeddings or writing
+                all_names = [clean_name, *clean_aliases]
+                ph_n = ",".join("?" * len(all_names))
+                clashes = store.conn.execute(
+                    f"SELECT a.alias, a.memory_id, m.name AS owner_name "
+                    f"FROM memory_aliases a LEFT JOIN memories m ON m.id = a.memory_id "
+                    f"WHERE a.alias IN ({ph_n})",
+                    all_names,
                 ).fetchall()
-                if existing_alias_rows:
-                    conflicts_desc = ", ".join(
-                        f"{r['alias']!r} (owned by #{r['concept_id']} {r['owner_name']!r})"
-                        for r in existing_alias_rows
+                if clashes:
+                    desc = ", ".join(
+                        f"{r['alias']!r} (owned by #{r['memory_id']} {r['owner_name']!r})"
+                        for r in clashes
                     )
-                    raise ValueError(f"Memory name/alias already exists: {conflicts_desc}")
+                    raise ValueError(f"Memory name/alias already exists: {desc}")
 
-                # Create concept cleanly: in offline mode omit Horon's `when_to_read` so
-                # Horon's post-commit embedding hook is never even queued; cue lives in meta.cue_text.
-                horon_cue = clean_cue if self.semantic_enabled else None
-                res = db.create_concept(
-                    name=clean_name,
-                    when_to_read=horon_cue,
-                    content=clean_content,
-                    role="plain",
+                # Compute single-pass rich-text embedding OUTSIDE the SQLite write transaction
+                emb_pair = self._compute_embedding_blob(
+                    embedding_document(clean_name, clean_cue, clean_content)
                 )
-                cid = int(res.concept_id)
-                try:
-                    if not self.semantic_enabled:
-                        with db.conn:
-                            db.conn.execute(
-                                "UPDATE concepts SET when_to_read = ? WHERE id = ?",
-                                (clean_cue, cid),
-                            )
-                    else:
-                        self._sync_local_embedding_locked(
-                            db, cid, _embedding_document(clean_name, clean_cue, clean_content)
+
+                now = utc_now()
+                with store.conn:
+                    cur = store.conn.execute(
+                        """
+                        INSERT INTO memories (
+                            name, content, cue_text, kind, world, source, host, occurred_at,
+                            confidence, visibility, importance, revision, archived, is_boot,
+                            content_hash, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)
+                        """,
+                        (
+                            clean_name,
+                            clean_content,
+                            clean_cue,
+                            kind,
+                            clean_world,
+                            source,
+                            self.profile.host,
+                            occurred_at,
+                            confidence,
+                            visibility,
+                            importance,
+                            int(is_boot),
+                            chash,
+                            now,
+                            now,
+                        ),
+                    )
+                    mid = int(cur.lastrowid)
+
+                    store.conn.execute(
+                        "INSERT INTO memory_aliases (alias, memory_id, is_primary) VALUES (?, ?, 1)",
+                        (clean_name, mid),
+                    )
+                    for al in clean_aliases:
+                        store.conn.execute(
+                            "INSERT INTO memory_aliases (alias, memory_id, is_primary) VALUES (?, ?, 0)",
+                            (al, mid),
+                        )
+                    for t in tag_list:
+                        store.conn.execute(
+                            "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+                            (mid, t),
                         )
 
-                    now = _utc_now()
-                    with db.conn:
-                        db.conn.execute(
+                    store.sync_fts_row_in_tx(mid)
+
+                    if emb_pair is not None:
+                        blob, dims = emb_pair
+                        store.conn.execute(
                             """
-                            INSERT INTO persona_memory_meta (
-                                concept_id, kind, world, source, host, occurred_at,
-                                confidence, visibility, importance, revision, archived,
-                                cue_text, content_hash, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)
+                            INSERT INTO memory_embeddings
+                                (memory_id, embedding, embedding_model, dimensions, updated_at)
+                            VALUES (?, ?, ?, ?, ?)
                             """,
-                            (
-                                cid,
-                                kind,
-                                clean_world,
-                                source,
-                                self.profile.host,
-                                occurred_at,
-                                confidence,
-                                visibility,
-                                importance,
-                                clean_cue,
-                                chash,
-                                now,
-                            ),
+                            (mid, blob, self.profile.embedding_model_id, dims, now),
                         )
-                        if idempotency_key and idempotency_key.strip():
-                            db.conn.execute(
-                                "INSERT OR IGNORE INTO persona_memory_idempotency (idempotency_key, concept_id, created_at) "
-                                "VALUES (?, ?, ?)",
-                                (idempotency_key.strip(), cid, now),
-                            )
 
-                    applied_tags: list[str] = []
-                    if tag_list:
-                        valid_tags = self._ensure_tags_registered_locked(db, tag_list)
-                        for t in valid_tags:
-                            db.add(cid, "tag", t)
-                            applied_tags.append(t)
+                    if clean_idem:
+                        store.conn.execute(
+                            "INSERT OR IGNORE INTO memory_idempotency (idempotency_key, memory_id, created_at) "
+                            "VALUES (?, ?, ?)",
+                            (clean_idem, mid, now),
+                        )
 
-                    applied_aliases: list[str] = []
-                    for clean_alias in clean_aliases:
-                        db.add(cid, "name", clean_alias)
-                        applied_aliases.append(clean_alias)
-                except Exception:
-                    self._purge_partial_concept_locked(db, cid)
-                    raise
+                    store.capture_creation_snapshot_in_tx(mid, clean_name, base_revision=1)
+                    store.log_action_in_tx("create_memory", memory_id=mid, memory_name=clean_name)
 
-                db.log_action(command="create_concept", concept_id=cid, concept_name=clean_name)
-                if boot or kind == "commitment":
-                    self._bump_boot_revision_locked(db)
-                self._refresh_boot_cache_locked(db)
-                self._record_seen(session_id, [cid])
+                if is_boot or kind == "commitment":
+                    store.bump_boot_revision()
+                self._refresh_boot_cache_locked(store)
+                self._record_seen(session_id, [mid])
 
                 return {
                     "ok": True,
                     "action": "created",
-                    "id": cid,
+                    "id": mid,
                     "name": clean_name,
                     "revision": 1,
-                    "embedded": self.semantic_enabled,
-                    "tags": applied_tags,
-                    "aliases": applied_aliases,
+                    "embedded": emb_pair is not None,
+                    "tags": tag_list,
+                    "aliases": clean_aliases,
                     "world": clean_world,
                     "kind": kind,
                 }
-            finally:
-                db.close()
 
     def memory_revise(
         self,
@@ -1405,8 +964,9 @@ class PersonaMemoryBridge:
         occurred_at: str | None = None,
         boot: bool | None = None,
         archived: bool | None = None,
+        allow_boot_mutation: bool = False,
     ) -> dict[str, Any]:
-        """Revise an existing memory with optimistic revision check and Horon snapshot preservation."""
+        """Atomically revise an existing memory with optimistic revision lock & snapshot capture."""
         if kind is not None and kind not in VALID_KINDS:
             raise ValueError(f"Invalid kind {kind!r}; allowed: {sorted(VALID_KINDS)}")
         if importance is not None and importance not in VALID_IMPORTANCES:
@@ -1426,81 +986,86 @@ class PersonaMemoryBridge:
         if (old_text is None) != (new_text is None):
             raise ValueError("old_text and new_text must be provided together.")
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(session_id)
-            try:
-                cid = db._resolve_id(id_or_name)
-                before = db.read_concept(cid)
-                meta = self._get_meta_map_locked(db, [cid]).get(cid, self._default_meta())
-                current_rev = int(meta.get("revision", 1))
+        with self._lock:
+            with self._open_store(session_id) as store:
+                before = store.read_memory_record(id_or_name, suggestion_limit=0)
+                mid = before["id"]
+                meta = before["meta"]
+                current_rev = int(meta["revision"])
 
                 if expected_revision is not None and int(expected_revision) != current_rev:
                     raise ValueError(
-                        f"Revision conflict on memory {cid} ({before.name!r}): "
+                        f"Revision conflict on memory {mid} ({before['name']!r}): "
                         f"expected revision {expected_revision}, current is {current_rev}. "
                         "Read the latest memory before revising."
                     )
 
-                # Pre-flight validation for new_name, new_when_to_read, tags, and add_aliases
-                from backend._db_common import _validate_name, _validate_when_to_read
+                # Optional boot-anchor mutation guard
+                if (
+                    self.profile.protect_boot_anchors
+                    and before["is_boot"]
+                    and not allow_boot_mutation
+                    and (archived is True or boot is False or (remove_tags and "boot" in remove_tags))
+                ):
+                    raise ValueError(
+                        f"Memory {mid} ({before['name']!r}) is a protected boot anchor; "
+                        "pass allow_boot_mutation=True to archive or unpin it."
+                    )
 
                 validated_new_name: str | None = None
-                if new_name is not None and new_name.strip() and new_name.strip() != before.name:
-                    validated_new_name = _validate_name(new_name)
+                if new_name is not None and new_name.strip() and new_name.strip() != before["name"]:
+                    validated_new_name = validate_name(new_name)
 
                 validated_new_cue: str | None = None
                 if new_when_to_read is not None and new_when_to_read.strip():
-                    validated_new_cue = _validate_when_to_read(new_when_to_read)
+                    validated_new_cue = validate_when_to_read(new_when_to_read)
 
-                if add_tags:
-                    for raw_t in add_tags:
-                        _validate_tag(raw_t)
-                if remove_tags:
-                    for raw_t in remove_tags:
-                        _validate_tag(raw_t)
+                validated_add_tags: list[str] = [validate_tag(t) for t in (add_tags or [])]
+                validated_remove_tags: list[str] = [validate_tag(t) for t in (remove_tags or [])]
 
                 validated_add_aliases: list[str] = []
                 if add_aliases:
-                    existing_self_names = {before.name, *before.aliases}
+                    existing_self = {before["name"], *before["aliases"]}
                     if validated_new_name:
-                        existing_self_names.add(validated_new_name)
+                        existing_self.add(validated_new_name)
                     for raw_a in add_aliases:
                         if not str(raw_a).strip():
                             continue
-                        va = _validate_name(str(raw_a))
-                        if va not in existing_self_names and va not in validated_add_aliases:
+                        va = validate_name(str(raw_a))
+                        if va not in existing_self and va not in validated_add_aliases:
                             validated_add_aliases.append(va)
 
-                names_to_check = [
-                    x for x in ([validated_new_name] if validated_new_name else []) + validated_add_aliases
-                ]
+                names_to_check = (
+                    ([validated_new_name] if validated_new_name else []) + validated_add_aliases
+                )
                 if names_to_check:
                     ph_n = ",".join("?" * len(names_to_check))
-                    clashes = db.conn.execute(
-                        f"SELECT a.alias, a.concept_id, c.name AS owner_name "
-                        f"FROM aliases a LEFT JOIN concepts c ON c.id = a.concept_id "
-                        f"WHERE a.alias IN ({ph_n}) AND a.concept_id != ?",
-                        [*names_to_check, cid],
+                    clashes = store.conn.execute(
+                        f"SELECT a.alias, a.memory_id, m.name AS owner_name "
+                        f"FROM memory_aliases a LEFT JOIN memories m ON m.id = a.memory_id "
+                        f"WHERE a.alias IN ({ph_n}) AND a.memory_id != ?",
+                        [*names_to_check, mid],
                     ).fetchall()
                     if clashes:
                         desc = ", ".join(
-                            f"{r['alias']!r} (owned by #{r['concept_id']} {r['owner_name']!r})"
+                            f"{r['alias']!r} (owned by #{r['memory_id']} {r['owner_name']!r})"
                             for r in clashes
                         )
                         raise ValueError(f"Name/alias already belongs to another memory: {desc}")
 
                 changes: list[str] = []
-                updated_content = before.content or ""
+                updated_content = before["content"]
+                content_changed = False
                 if new_content is not None:
                     updated_content = new_content.strip()
-                    db.update(cid, "content", updated_content, expected_old=before.content)
+                    content_changed = True
                     changes.append("content_replaced")
                 elif append is not None:
                     add_str = append.strip()
                     if not add_str:
                         raise ValueError("append text cannot be empty.")
                     updated_content = f"{updated_content}\n{add_str}".strip() if updated_content else add_str
-                    db.update(cid, "content", updated_content, expected_old=before.content)
+                    content_changed = True
                     changes.append("content_appended")
                 elif old_text is not None and new_text is not None:
                     count = updated_content.count(old_text)
@@ -1509,128 +1074,172 @@ class PersonaMemoryBridge:
                     if count > 1:
                         raise ValueError(f"old_text matched {count} times; provide more surrounding context.")
                     updated_content = updated_content.replace(old_text, new_text, 1)
-                    db.update(cid, "content", updated_content, expected_old=before.content)
+                    content_changed = True
                     changes.append("content_patched")
 
-                updated_name = before.name
+                updated_name = validated_new_name or before["name"]
                 if validated_new_name is not None:
-                    updated_name = validated_new_name
-                    db.set(cid, "name", updated_name)
                     changes.append("renamed")
 
-                updated_cue = meta.get("cue_text") or before.when_to_read or ""
+                updated_cue = before["when_to_read"]
+                cue_changed = False
                 if validated_new_cue is not None:
                     updated_cue = validated_new_cue
-                    if self.semantic_enabled:
-                        db.set(cid, "when_to_read", updated_cue)
-                    else:
-                        with db.conn:
-                            if getattr(db, "snapshot_mode", False):
-                                db.capture_snapshot(cid, "when_to_read")
-                            db.conn.execute(
-                                "UPDATE concepts SET when_to_read = ?, updated_at = ? WHERE id = ?",
-                                (updated_cue, _utc_now(), cid),
-                            )
+                    cue_changed = True
                     changes.append("when_to_read_updated")
 
+                next_tags = set(before["tags"])
                 boot_changed = False
-                if add_tags:
-                    valid_tags = self._ensure_tags_registered_locked(db, add_tags)
-                    for t in valid_tags:
-                        db.add(cid, "tag", t)
-                        if t == "boot":
+                if validated_add_tags:
+                    for t in validated_add_tags:
+                        if t == "boot" and "boot" not in next_tags:
                             boot_changed = True
+                        next_tags.add(t)
                     changes.append("tags_added")
-                if remove_tags:
-                    for raw_t in remove_tags:
-                        t = _validate_tag(raw_t)
-                        if t in before.tags:
-                            db.delete(cid, "tag", t)
+                if validated_remove_tags:
+                    for t in validated_remove_tags:
+                        if t in next_tags:
+                            next_tags.discard(t)
                             if t == "boot":
                                 boot_changed = True
                     changes.append("tags_removed")
-                if boot is True and "boot" not in before.tags:
-                    db.add(cid, "tag", "boot")
+                if boot is True and "boot" not in next_tags:
+                    next_tags.add("boot")
                     boot_changed = True
                     changes.append("boot_enabled")
-                elif boot is False and "boot" in before.tags:
-                    db.delete(cid, "tag", "boot")
+                elif boot is False and "boot" in next_tags:
+                    next_tags.discard("boot")
                     boot_changed = True
                     changes.append("boot_disabled")
-
                 if validated_add_aliases:
-                    for clean_alias in validated_add_aliases:
-                        db.add(cid, "name", clean_alias)
                     changes.append("aliases_added")
 
-                next_kind = kind or meta.get("kind", "episode")
-                next_world = _normalize_world(world, meta.get("world", self.profile.default_world)) if world is not None else meta.get("world", self.profile.default_world)
-                next_importance = importance or meta.get("importance", "medium")
-                next_confidence = confidence or meta.get("confidence", "confirmed")
-                next_occurred = occurred_at if occurred_at is not None else meta.get("occurred_at")
-                next_archived = bool(archived) if archived is not None else bool(meta.get("archived", False))
-                if archived is not None and next_archived != bool(meta.get("archived", False)):
+                next_is_boot = "boot" in next_tags
+                next_kind = kind or meta["kind"]
+                next_world = normalize_world(world, meta["world"]) if world is not None else meta["world"]
+                next_importance = importance or meta["importance"]
+                next_confidence = confidence or meta["confidence"]
+                next_occurred = occurred_at if occurred_at is not None else meta["occurred_at"]
+                next_archived = bool(archived) if archived is not None else bool(meta["archived"])
+                if archived is not None and next_archived != bool(meta["archived"]):
                     changes.append("archived" if next_archived else "unarchived")
-                    if "boot" in before.tags or next_kind == "commitment":
+                    if before["is_boot"] or next_kind == "commitment":
                         boot_changed = True
 
                 next_rev = current_rev + 1
-                chash = _content_hash(updated_name, updated_content, next_world)
-                now = _utc_now()
-                with db.conn:
-                    db.conn.execute(
+                chash = content_hash(updated_name, updated_content, next_world)
+
+                # Single-pass ONNX embedding computation OUTSIDE the SQLite write transaction
+                needs_reembed = bool(
+                    self.semantic_enabled
+                    and (
+                        {"content_replaced", "content_appended", "content_patched", "renamed", "when_to_read_updated"}
+                        & set(changes)
+                    )
+                )
+                emb_pair = (
+                    self._compute_embedding_blob(embedding_document(updated_name, updated_cue, updated_content))
+                    if needs_reembed
+                    else None
+                )
+
+                now = utc_now()
+                with store.conn:
+                    if content_changed:
+                        store.capture_field_snapshot_in_tx(
+                            mid, before["name"], "content", before["content"], base_revision=current_rev
+                        )
+                    if cue_changed:
+                        store.capture_field_snapshot_in_tx(
+                            mid, before["name"], "when_to_read", before["when_to_read"], base_revision=current_rev
+                        )
+
+                    store.conn.execute(
                         """
-                        INSERT INTO persona_memory_meta (
-                            concept_id, kind, world, source, host, occurred_at,
-                            confidence, visibility, importance, revision, archived,
-                            cue_text, content_hash, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(concept_id) DO UPDATE SET
-                            kind = excluded.kind,
-                            world = excluded.world,
-                            occurred_at = excluded.occurred_at,
-                            confidence = excluded.confidence,
-                            importance = excluded.importance,
-                            revision = excluded.revision,
-                            archived = excluded.archived,
-                            cue_text = excluded.cue_text,
-                            content_hash = excluded.content_hash,
-                            updated_at = excluded.updated_at
+                        UPDATE memories SET
+                            name = ?, content = ?, cue_text = ?, kind = ?, world = ?,
+                            occurred_at = ?, confidence = ?, importance = ?, revision = ?,
+                            archived = ?, is_boot = ?, content_hash = ?, updated_at = ?
+                        WHERE id = ?
                         """,
                         (
-                            cid,
+                            updated_name,
+                            updated_content,
+                            updated_cue,
                             next_kind,
                             next_world,
-                            meta.get("source", "conversation"),
-                            meta.get("host", self.profile.host),
                             next_occurred,
                             next_confidence,
-                            meta.get("visibility", "persona_private"),
                             next_importance,
                             next_rev,
                             int(next_archived),
-                            updated_cue,
+                            int(next_is_boot),
                             chash,
                             now,
+                            mid,
                         ),
                     )
 
-                db.log_action(command="update", concept_id=cid, concept_name=updated_name, sub_action=",".join(changes))
-                if self.semantic_enabled and (
-                    {"content_replaced", "content_appended", "content_patched", "renamed", "when_to_read_updated"}
-                    & set(changes)
-                ):
-                    self._sync_local_embedding_locked(
-                        db, cid, _embedding_document(updated_name, updated_cue, updated_content)
+                    if validated_new_name is not None:
+                        # Preserve old primary name as secondary alias so existing links still resolve
+                        store.conn.execute(
+                            "UPDATE memory_aliases SET is_primary = 0 WHERE memory_id = ?", (mid,)
+                        )
+                        store.conn.execute(
+                            """
+                            INSERT INTO memory_aliases (alias, memory_id, is_primary)
+                            VALUES (?, ?, 1)
+                            ON CONFLICT(alias) DO UPDATE SET is_primary = 1
+                            """,
+                            (validated_new_name, mid),
+                        )
+
+                    for al in validated_add_aliases:
+                        store.conn.execute(
+                            "INSERT OR IGNORE INTO memory_aliases (alias, memory_id, is_primary) VALUES (?, ?, 0)",
+                            (al, mid),
+                        )
+
+                    # Sync tags cleanly
+                    store.conn.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
+                    for t in sorted(next_tags):
+                        store.conn.execute(
+                            "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)", (mid, t)
+                        )
+
+                    store.sync_fts_row_in_tx(mid)
+
+                    if emb_pair is not None:
+                        blob, dims = emb_pair
+                        store.conn.execute(
+                            """
+                            INSERT INTO memory_embeddings
+                                (memory_id, embedding, embedding_model, dimensions, updated_at)
+                            VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(memory_id) DO UPDATE SET
+                                embedding = excluded.embedding,
+                                embedding_model = excluded.embedding_model,
+                                dimensions = excluded.dimensions,
+                                updated_at = excluded.updated_at
+                            """,
+                            (mid, blob, self.profile.embedding_model_id, dims, now),
+                        )
+
+                    store.log_action_in_tx(
+                        "revise_memory",
+                        memory_id=mid,
+                        memory_name=updated_name,
+                        sub_action=",".join(changes),
                     )
-                if boot_changed or "boot" in before.tags or next_kind == "commitment" or meta.get("kind") == "commitment":
-                    self._bump_boot_revision_locked(db)
-                self._refresh_boot_cache_locked(db)
+
+                if boot_changed or before["is_boot"] or next_is_boot or next_kind == "commitment" or meta["kind"] == "commitment":
+                    store.bump_boot_revision()
+                self._refresh_boot_cache_locked(store)
 
                 return {
                     "ok": True,
                     "action": "revised",
-                    "id": cid,
+                    "id": mid,
                     "name": updated_name,
                     "revision": next_rev,
                     "changes": changes,
@@ -1638,10 +1247,8 @@ class PersonaMemoryBridge:
                     "world": next_world,
                     "kind": next_kind,
                 }
-            finally:
-                db.close()
 
-    # ── Phase 4: Console Inspection, Conflict Scan, Reviews & Hard Purge ─────
+    # ── Console Inspection, Galaxy Graph, Conflict Scan, Reviews & Hard Purge ─
 
     def list_memories(
         self,
@@ -1657,34 +1264,23 @@ class PersonaMemoryBridge:
         limit = max(1, min(int(limit), 500))
         offset = max(0, int(offset))
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                allowed_by_tag: set[int] | None = None
-                if tag:
-                    allowed_by_tag = {int(o["id"]) for o in db.get_all_concepts_overview(tag_expr=tag)}
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                allowed_by_tag = store.get_ids_by_tag_expr(tag) if tag else None
 
-                rows = db.conn.execute(
-                    "SELECT c.id, c.name, c.when_to_read, c.content, c.role, c.created_at, c.updated_at, "
-                    "ce.embedding_model AS emb_model "
-                    "FROM concepts c "
-                    "LEFT JOIN concept_embeddings ce ON ce.concept_id = c.id "
-                    "ORDER BY c.updated_at DESC, c.id DESC"
+                rows = store.conn.execute(
+                    "SELECT m.*, me.embedding_model AS emb_model "
+                    "FROM memories m "
+                    "LEFT JOIN memory_embeddings me ON me.memory_id = m.id "
+                    "ORDER BY m.updated_at DESC, m.id DESC"
                 ).fetchall()
 
                 all_ids = [int(r["id"]) for r in rows]
-                meta_map = self._get_meta_map_locked(db, all_ids) if all_ids else {}
-
-                tags_by_id: dict[int, list[str]] = {}
-                aliases_by_id: dict[int, list[str]] = {}
-                pending_review_ids: set[int] = set()
-                if all_ids:
-                    for tr in db.conn.execute("SELECT concept_id, tag FROM concept_tags ORDER BY concept_id, tag").fetchall():
-                        tags_by_id.setdefault(int(tr["concept_id"]), []).append(tr["tag"])
-                    for ar in db.conn.execute("SELECT concept_id, alias FROM aliases ORDER BY concept_id, alias").fetchall():
-                        aliases_by_id.setdefault(int(ar["concept_id"]), []).append(ar["alias"])
-                    for sr in db.conn.execute("SELECT DISTINCT concept_id FROM snapshots").fetchall():
-                        pending_review_ids.add(int(sr["concept_id"]))
+                tags_by_id, aliases_by_id = store.get_tags_and_aliases(all_ids)
+                pending_review_ids = {
+                    int(sr["memory_id"])
+                    for sr in store.conn.execute("SELECT DISTINCT memory_id FROM memory_snapshots").fetchall()
+                }
 
                 world_counts: dict[str, int] = {}
                 kind_counts: dict[str, int] = {}
@@ -1693,48 +1289,45 @@ class PersonaMemoryBridge:
                 filtered: list[dict[str, Any]] = []
 
                 for r in rows:
-                    cid = int(r["id"])
-                    meta = meta_map.get(cid, self._default_meta())
-                    is_arch = bool(meta.get("archived", False))
+                    mid = int(r["id"])
+                    meta = store.row_to_meta(r)
+                    is_arch = meta["archived"]
                     if is_arch:
                         total_archived += 1
                     else:
                         total_active += 1
-                        w = str(meta.get("world") or self.profile.default_world)
-                        k = str(meta.get("kind") or "episode")
-                        world_counts[w] = world_counts.get(w, 0) + 1
-                        kind_counts[k] = kind_counts.get(k, 0) + 1
+                        world_counts[meta["world"]] = world_counts.get(meta["world"], 0) + 1
+                        kind_counts[meta["kind"]] = kind_counts.get(meta["kind"], 0) + 1
 
                     if not include_archived and is_arch:
                         continue
-                    if world and meta.get("world") != world:
+                    if world and meta["world"] != world:
                         continue
-                    if kind and meta.get("kind") != kind:
+                    if kind and meta["kind"] != kind:
                         continue
-                    if allowed_by_tag is not None and cid not in allowed_by_tag:
+                    if allowed_by_tag is not None and mid not in allowed_by_tag:
                         continue
 
-                    aliases = [a for a in aliases_by_id.get(cid, []) if a != r["name"]]
-                    tags = tags_by_id.get(cid, [])
+                    tags = tags_by_id.get(mid, [])
                     filtered.append(
                         {
-                            "id": cid,
-                            "name": r["name"],
-                            "when_to_read": meta.get("cue_text") or r["when_to_read"] or "",
-                            "content": r["content"] or "",
-                            "snippet": _snippet(r["content"], 180),
-                            "role": r["role"],
+                            "id": mid,
+                            "name": str(r["name"]),
+                            "when_to_read": str(r["cue_text"] or ""),
+                            "content": str(r["content"] or ""),
+                            "snippet": snippet(r["content"], 180),
+                            "role": "plain",
                             "tags": tags,
-                            "aliases": aliases,
+                            "aliases": aliases_by_id.get(mid, []),
                             "meta": meta,
                             "created_at": r["created_at"],
                             "updated_at": r["updated_at"],
-                            "is_boot": "boot" in tags,
+                            "is_boot": bool(r["is_boot"]) or ("boot" in tags),
                             "has_embedding": bool(
                                 self.profile.embedding_model_id
                                 and r["emb_model"] == self.profile.embedding_model_id
                             ),
-                            "pending_review": cid in pending_review_ids,
+                            "pending_review": mid in pending_review_ids,
                         }
                     )
 
@@ -1750,90 +1343,52 @@ class PersonaMemoryBridge:
                         "kinds": kind_counts,
                     },
                 }
-            finally:
-                db.close()
 
     def get_graph_data(self, *, include_archived: bool = False) -> dict[str, Any]:
-        """Return Horon-compatible Galaxy graph enriched with persona sidecar metadata."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                rows = db.conn.execute(
-                    "SELECT c.id, c.name, c.when_to_read, c.content, c.role, c.lifespan, "
-                    "c.activation_type, c.updated_at, ce.embedding_model AS emb_model "
-                    "FROM concepts c "
-                    "LEFT JOIN concept_embeddings ce ON ce.concept_id = c.id "
-                    "ORDER BY c.id ASC"
+        """Return Galaxy graph nodes and co-read association links for the console UI."""
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                rows = store.conn.execute(
+                    "SELECT m.*, me.embedding_model AS emb_model "
+                    "FROM memories m "
+                    "LEFT JOIN memory_embeddings me ON me.memory_id = m.id "
+                    "ORDER BY m.id ASC"
                 ).fetchall()
-                all_ids = [int(r["id"]) for r in rows]
-                meta_map = self._get_meta_map_locked(db, all_ids) if all_ids else {}
 
-                tags_by_id: dict[int, list[str]] = {}
-                for tr in db.conn.execute("SELECT concept_id, tag FROM concept_tags ORDER BY concept_id, tag").fetchall():
-                    tags_by_id.setdefault(int(tr["concept_id"]), []).append(tr["tag"])
+                all_ids = [int(r["id"]) for r in rows]
+                tags_by_id, _ = store.get_tags_and_aliases(all_ids)
                 pending_review_ids = {
-                    int(sr["concept_id"])
-                    for sr in db.conn.execute("SELECT DISTINCT concept_id FROM snapshots").fetchall()
+                    int(sr["memory_id"])
+                    for sr in store.conn.execute("SELECT DISTINCT memory_id FROM memory_snapshots").fetchall()
                 }
 
-                visible_ids: set[int] = set()
-                for r in rows:
-                    cid = int(r["id"])
-                    meta = meta_map.get(cid, self._default_meta())
-                    if include_archived or not meta.get("archived", False):
-                        visible_ids.add(cid)
+                visible_ids = {
+                    int(r["id"]) for r in rows if include_archived or not bool(r["archived"])
+                }
 
                 degree: dict[int, int] = {}
                 links: list[dict[str, Any]] = []
                 connected: set[tuple[int, int]] = set()
 
-                for cr in db.conn.execute(
-                    "SELECT c.id AS parent_id, c.activation_type, cm.member_concept_id "
-                    "FROM compose_members cm JOIN concepts c ON cm.parent_concept_id = c.id "
-                    "ORDER BY cm.parent_concept_id, cm.order_index"
-                ).fetchall():
-                    pid, mid = int(cr["parent_id"]), int(cr["member_concept_id"])
-                    if pid not in visible_ids or mid not in visible_ids:
-                        continue
-                    atype = cr["activation_type"]
-                    lkind = "directed" if atype == "CHAIN" else ("or" if atype == "OR" else "undirected")
-                    links.append(
-                        {"source": mid, "target": pid, "relation_id": pid, "kind": lkind, "weight": 1.0}
-                    )
-                    degree[mid] = degree.get(mid, 0) + 1
-                    degree[pid] = degree.get(pid, 0) + 1
-                    connected.add((min(mid, pid), max(mid, pid)))
-
-                for ir in db.conn.execute(
-                    "SELECT target_concept_id, inhibitor_concept_id FROM inhibitions"
-                ).fetchall():
-                    src, tgt = int(ir["inhibitor_concept_id"]), int(ir["target_concept_id"])
-                    if src not in visible_ids or tgt not in visible_ids:
-                        continue
-                    links.append(
-                        {"source": src, "target": tgt, "relation_id": tgt, "kind": "inhibition", "weight": 1.0}
-                    )
-                    degree[src] = degree.get(src, 0) + 1
-                    degree[tgt] = degree.get(tgt, 0) + 1
-                    connected.add((min(src, tgt), max(src, tgt)))
-
-                reading_rows = db.conn.execute(
-                    "SELECT from_concept_id, to_concept_id, weight FROM ("
-                    "SELECT ct.from_concept_id, ct.to_concept_id, ct.weight, "
-                    "ROW_NUMBER() OVER (PARTITION BY ct.from_concept_id "
-                    "ORDER BY ct.weight DESC, ct.to_concept_id) AS rnk "
-                    "FROM concept_transitions ct "
-                    "WHERE ct.from_concept_id != ct.to_concept_id AND ct.weight > 0"
+                reading_rows = store.conn.execute(
+                    "SELECT from_memory_id, to_memory_id, weight FROM ("
+                    "SELECT mt.from_memory_id, mt.to_memory_id, mt.weight, "
+                    "ROW_NUMBER() OVER (PARTITION BY mt.from_memory_id "
+                    "ORDER BY mt.weight DESC, mt.to_memory_id) AS rnk "
+                    "FROM memory_transitions mt "
+                    "WHERE mt.from_memory_id != mt.to_memory_id AND mt.weight > 0"
                     ") WHERE rnk <= 3"
                 ).fetchall()
                 for rr in reading_rows:
-                    src, tgt = int(rr["from_concept_id"]), int(rr["to_concept_id"])
+                    src, tgt = int(rr["from_memory_id"]), int(rr["to_memory_id"])
                     if src not in visible_ids or tgt not in visible_ids:
                         continue
                     pair = (min(src, tgt), max(src, tgt))
                     if pair in connected:
                         continue
                     connected.add(pair)
+                    degree[src] = degree.get(src, 0) + 1
+                    degree[tgt] = degree.get(tgt, 0) + 1
                     links.append(
                         {
                             "source": src,
@@ -1846,36 +1401,35 @@ class PersonaMemoryBridge:
 
                 nodes: list[dict[str, Any]] = []
                 for r in rows:
-                    cid = int(r["id"])
-                    if cid not in visible_ids:
+                    mid = int(r["id"])
+                    if mid not in visible_ids:
                         continue
-                    meta = meta_map.get(cid, self._default_meta())
-                    tags = tags_by_id.get(cid, [])
-                    content = r["content"] or ""
+                    tags = tags_by_id.get(mid, [])
+                    body = str(r["content"] or "")
                     nodes.append(
                         {
-                            "id": cid,
-                            "name": r["name"],
-                            "role": r["role"],
-                            "lifespan": r["lifespan"],
-                            "activation_type": r["activation_type"],
-                            "when_to_read": meta.get("cue_text") or r["when_to_read"] or "",
-                            "snippet": _snippet(content, 140),
-                            "degree": degree.get(cid, 0),
+                            "id": mid,
+                            "name": str(r["name"]),
+                            "role": "plain",
+                            "lifespan": None,
+                            "activation_type": None,
+                            "when_to_read": str(r["cue_text"] or ""),
+                            "snippet": snippet(body, 140),
+                            "degree": degree.get(mid, 0),
                             "tags": tags,
-                            "byte_size": len(content.encode("utf-8")),
-                            "world": meta.get("world", self.profile.default_world),
-                            "kind": meta.get("kind", "episode"),
-                            "importance": meta.get("importance", "medium"),
-                            "confidence": meta.get("confidence", "confirmed"),
-                            "archived": bool(meta.get("archived", False)),
-                            "revision": int(meta.get("revision", 1)),
-                            "is_boot": "boot" in tags,
+                            "byte_size": len(body.encode("utf-8")),
+                            "world": str(r["world"]),
+                            "kind": str(r["kind"]),
+                            "importance": str(r["importance"]),
+                            "confidence": str(r["confidence"]),
+                            "archived": bool(r["archived"]),
+                            "revision": int(r["revision"]),
+                            "is_boot": bool(r["is_boot"]) or ("boot" in tags),
                             "has_embedding": bool(
                                 self.profile.embedding_model_id
                                 and r["emb_model"] == self.profile.embedding_model_id
                             ),
-                            "pending_review": cid in pending_review_ids,
+                            "pending_review": mid in pending_review_ids,
                         }
                     )
 
@@ -1885,58 +1439,46 @@ class PersonaMemoryBridge:
                     "nodes": nodes,
                     "links": links,
                 }
-            finally:
-                db.close()
 
     def get_neighborhood(self, concept_id: int) -> dict[str, Any]:
         """Inspect one memory with co-read incoming/outgoing edges and local semantic neighbors."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                focal = db.read_concept(concept_id)
-                meta = self._get_meta_map_locked(db, [focal.id]).get(focal.id, self._default_meta())
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                focal = store.read_memory_record(concept_id, suggestion_limit=8)
+                mid = focal["id"]
                 pending_review = bool(
-                    db.conn.execute(
-                        "SELECT 1 FROM snapshots WHERE concept_id = ? LIMIT 1", (focal.id,)
+                    store.conn.execute(
+                        "SELECT 1 FROM memory_snapshots WHERE memory_id = ? LIMIT 1", (mid,)
                     ).fetchone()
                 )
                 incoming = [
                     {
-                        "id": int(r["from_concept_id"]),
-                        "name": r["name"],
-                        "when_to_read": r["when_to_read"] or "",
+                        "id": int(r["from_memory_id"]),
+                        "name": str(r["name"]),
+                        "when_to_read": str(r["cue_text"] or ""),
                         "weight": round(float(r["weight"]), 3),
                     }
-                    for r in db.conn.execute(
-                        "SELECT ct.from_concept_id, c.name, c.when_to_read, ct.weight "
-                        "FROM concept_transitions ct JOIN concepts c ON c.id = ct.from_concept_id "
-                        "WHERE ct.to_concept_id = ? AND ct.from_concept_id != ? "
-                        "ORDER BY ct.weight DESC, ct.from_concept_id ASC LIMIT 8",
-                        (focal.id, focal.id),
+                    for r in store.conn.execute(
+                        "SELECT mt.from_memory_id, m.name, m.cue_text, mt.weight "
+                        "FROM memory_transitions mt JOIN memories m ON m.id = mt.from_memory_id "
+                        "WHERE mt.to_memory_id = ? AND mt.from_memory_id != ? AND m.archived = 0 "
+                        "ORDER BY mt.weight DESC, mt.from_memory_id ASC LIMIT 8",
+                        (mid, mid),
                     ).fetchall()
                 ]
-                outgoing = [
-                    {
-                        "id": s.concept_id,
-                        "name": s.concept_name,
-                        "when_to_read": s.when_to_read or "",
-                        "weight": round(float(s.weight), 3),
-                    }
-                    for s in focal.suggested_next[:8]
-                ]
+                outgoing = focal["suggested_next"][:8]
 
                 semantic_neighbors: list[dict[str, Any]] = []
                 if self.profile.embedding_model_id:
-                    emb_rows = db.conn.execute(
-                        "SELECT ce.concept_id, ce.embedding, c.name, c.when_to_read "
-                        "FROM concept_embeddings ce "
-                        "JOIN concepts c ON c.id = ce.concept_id "
-                        "LEFT JOIN persona_memory_meta m ON m.concept_id = c.id "
-                        "WHERE ce.embedding_model = ? AND COALESCE(m.archived, 0) = 0",
+                    emb_rows = store.conn.execute(
+                        "SELECT me.memory_id, me.embedding, m.name, m.cue_text "
+                        "FROM memory_embeddings me "
+                        "JOIN memories m ON m.id = me.memory_id "
+                        "WHERE me.embedding_model = ? AND m.archived = 0",
                         (self.profile.embedding_model_id,),
                     ).fetchall()
                     focal_blob = next(
-                        (r["embedding"] for r in emb_rows if int(r["concept_id"]) == focal.id), None
+                        (r["embedding"] for r in emb_rows if int(r["memory_id"]) == mid), None
                     )
                     if isinstance(focal_blob, (bytes, bytearray, memoryview)) and len(focal_blob) >= 16:
                         import numpy as np
@@ -1947,7 +1489,7 @@ class PersonaMemoryBridge:
                         others = [
                             r
                             for r in emb_rows
-                            if int(r["concept_id"]) != focal.id
+                            if int(r["memory_id"]) != mid
                             and isinstance(r["embedding"], (bytes, bytearray, memoryview))
                             and len(r["embedding"]) == exp_bytes
                         ]
@@ -1964,9 +1506,9 @@ class PersonaMemoryBridge:
                                 row = others[int(idx)]
                                 semantic_neighbors.append(
                                     {
-                                        "id": int(row["concept_id"]),
-                                        "name": row["name"],
-                                        "when_to_read": row["when_to_read"] or "",
+                                        "id": int(row["memory_id"]),
+                                        "name": str(row["name"]),
+                                        "when_to_read": str(row["cue_text"] or ""),
                                         "similarity": round(sim_val, 4),
                                     }
                                 )
@@ -1974,22 +1516,20 @@ class PersonaMemoryBridge:
                 return {
                     "ok": True,
                     "focal": {
-                        "id": focal.id,
-                        "name": focal.name,
-                        "when_to_read": meta.get("cue_text") or focal.when_to_read or "",
-                        "content": focal.content or "",
-                        "role": focal.role,
-                        "tags": focal.tags,
-                        "aliases": focal.aliases,
-                        "meta": meta,
+                        "id": mid,
+                        "name": focal["name"],
+                        "when_to_read": focal["when_to_read"],
+                        "content": focal["content"],
+                        "role": "plain",
+                        "tags": focal["tags"],
+                        "aliases": focal["aliases"],
+                        "meta": focal["meta"],
                         "pending_review": pending_review,
                     },
                     "incoming": incoming,
                     "outgoing": outgoing,
                     "semantic_neighbors": semantic_neighbors,
                 }
-            finally:
-                db.close()
 
     def scan_conflicts(
         self,
@@ -2001,33 +1541,26 @@ class PersonaMemoryBridge:
         sim_threshold = max(0.55, min(float(sim_threshold), 0.99))
         max_pairs = max(1, min(int(max_pairs), 200))
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                rows = db.conn.execute(
-                    "SELECT c.id, c.name, c.when_to_read, c.content, c.updated_at, "
-                    "ce.embedding AS emb_blob, ce.embedding_model AS emb_model "
-                    "FROM concepts c "
-                    "LEFT JOIN persona_memory_meta m ON m.concept_id = c.id "
-                    "LEFT JOIN concept_embeddings ce ON ce.concept_id = c.id "
-                    "WHERE COALESCE(m.archived, 0) = 0 "
-                    "ORDER BY c.id ASC"
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                rows = store.conn.execute(
+                    "SELECT m.*, me.embedding AS emb_blob, me.embedding_model AS emb_model "
+                    "FROM memories m "
+                    "LEFT JOIN memory_embeddings me ON me.memory_id = m.id "
+                    "WHERE m.archived = 0 ORDER BY m.id ASC"
                 ).fetchall()
 
-                all_ids = [int(r["id"]) for r in rows]
-                meta_map = self._get_meta_map_locked(db, all_ids) if all_ids else {}
                 aliases_by_id: dict[int, list[str]] = {}
-                for ar in db.conn.execute("SELECT concept_id, alias FROM aliases").fetchall():
-                    aliases_by_id.setdefault(int(ar["concept_id"]), []).append(ar["alias"])
+                for ar in store.conn.execute("SELECT memory_id, alias FROM memory_aliases").fetchall():
+                    aliases_by_id.setdefault(int(ar["memory_id"]), []).append(str(ar["alias"]))
 
                 items: list[dict[str, Any]] = []
                 missing_embeddings: list[dict[str, Any]] = []
                 missing_cues: list[dict[str, Any]] = []
 
                 for r in rows:
-                    cid = int(r["id"])
-                    meta = meta_map.get(cid, self._default_meta())
-                    cue = (meta.get("cue_text") or r["when_to_read"] or "").strip()
+                    mid = int(r["id"])
+                    cue = str(r["cue_text"] or "").strip()
                     has_cur_emb = bool(
                         self.profile.embedding_model_id
                         and r["emb_model"] == self.profile.embedding_model_id
@@ -2035,34 +1568,31 @@ class PersonaMemoryBridge:
                         and len(r["emb_blob"]) >= 16
                     )
                     if self.semantic_enabled and not has_cur_emb:
-                        missing_embeddings.append({"id": cid, "name": r["name"]})
+                        missing_embeddings.append({"id": mid, "name": str(r["name"])})
                     if not cue:
-                        missing_cues.append({"id": cid, "name": r["name"]})
+                        missing_cues.append({"id": mid, "name": str(r["name"])})
 
-                    body = r["content"] or ""
+                    body = str(r["content"] or "")
+                    all_al = aliases_by_id.get(mid, [str(r["name"])])
                     items.append(
                         {
-                            "id": cid,
-                            "name": r["name"],
-                            "world": str(meta.get("world") or self.profile.default_world),
-                            "kind": str(meta.get("kind") or "episode"),
-                            "importance": str(meta.get("importance") or "medium"),
-                            "revision": int(meta.get("revision", 1)),
+                            "id": mid,
+                            "name": str(r["name"]),
+                            "world": str(r["world"]),
+                            "kind": str(r["kind"]),
+                            "importance": str(r["importance"]),
+                            "revision": int(r["revision"]),
                             "cue": cue,
                             "content": body,
-                            "snippet": _snippet(body, 140),
-                            "aliases": aliases_by_id.get(cid, [r["name"]]),
-                            "norm_aliases": {
-                                _normalize_text(a) for a in aliases_by_id.get(cid, [r["name"]]) if _normalize_text(a)
-                            },
-                            "bigrams": _char_bigrams(f"{r['name']} {body}"),
+                            "snippet": snippet(body, 140),
+                            "norm_aliases": {normalize_text(a) for a in all_al if normalize_text(a)},
+                            "bigrams": char_bigrams(f"{r['name']} {body}"),
                             "has_pos": bool(POSITIVE_POLARITY_RE.search(f"{r['name']} {body}")),
                             "has_neg": bool(NEGATIVE_POLARITY_RE.search(f"{r['name']} {body}")),
                             "emb_blob": bytes(r["emb_blob"]) if has_cur_emb else None,
                         }
                     )
 
-                # Precompute pairwise cosine similarity matrix for items that have embeddings
                 vec_sims: dict[tuple[int, int], float] = {}
                 emb_items = [it for it in items if it["emb_blob"] is not None]
                 if len(emb_items) >= 2:
@@ -2091,17 +1621,13 @@ class PersonaMemoryBridge:
                         b = items[j]
                         pair_key = (min(a["id"], b["id"]), max(a["id"], b["id"]))
                         vec_sim = vec_sims.get(pair_key)
-                        lex_sim = _jaccard(a["bigrams"], b["bigrams"])
+                        lex_sim = jaccard(a["bigrams"], b["bigrams"])
                         same_world = a["world"] == b["world"]
 
-                        # Check name/alias overlap
                         alias_overlap = False
                         for na in a["norm_aliases"]:
                             for nb in b["norm_aliases"]:
-                                if na == nb:
-                                    alias_overlap = True
-                                    break
-                                if len(na) >= 3 and len(nb) >= 3 and (na in nb or nb in na):
+                                if na == nb or (len(na) >= 3 and len(nb) >= 3 and (na in nb or nb in na)):
                                     alias_overlap = True
                                     break
                             if alias_overlap:
@@ -2174,8 +1700,8 @@ class PersonaMemoryBridge:
                 conflicts.sort(
                     key=lambda c: (sev_rank.get(c["severity"], 9), -c["similarity"], c["a"]["id"], c["b"]["id"])
                 )
-                pending_reviews = db.conn.execute(
-                    "SELECT COUNT(DISTINCT concept_id) FROM snapshots"
+                pending_reviews = store.conn.execute(
+                    "SELECT COUNT(DISTINCT memory_id) FROM memory_snapshots"
                 ).fetchone()[0]
 
                 return {
@@ -2193,138 +1719,85 @@ class PersonaMemoryBridge:
                         "pending_reviews_count": int(pending_reviews),
                     },
                 }
-            finally:
-                db.close()
 
     def list_reviews(self) -> dict[str, Any]:
-        """List pending Horon review snapshots enriched with current sidecar revision."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                raw_items = db.list_snapshots()
-                cids = [it.concept_id for it in raw_items]
-                meta_map = self._get_meta_map_locked(db, cids) if cids else {}
-                items = []
-                for it in raw_items:
-                    dumped = it.model_dump()
-                    meta = meta_map.get(it.concept_id, self._default_meta())
-                    dumped["revision"] = int(meta.get("revision", 1))
-                    dumped["world"] = meta.get("world", self.profile.default_world)
-                    dumped["kind"] = meta.get("kind", "episode")
-                    items.append(dumped)
+        """List pending review snapshots enriched with current revision, world, and kind."""
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                items = store.list_snapshots(self.profile.default_world)
                 return {
                     "ok": True,
                     "profile_id": self.profile.profile_id,
                     "count": len(items),
                     "items": items,
                 }
-            finally:
-                db.close()
 
     def approve_review(self, concept_id: int, *, expected_revision: int | None = None) -> dict[str, Any]:
         """Approve pending snapshots for a memory with optimistic revision guard."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                meta = self._get_meta_map_locked(db, [concept_id]).get(concept_id)
-                current_rev = int(meta.get("revision", 1)) if meta else 1
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                row = store.conn.execute(
+                    "SELECT revision FROM memories WHERE id = ?", (concept_id,)
+                ).fetchone()
+                current_rev = int(row["revision"]) if row else 1
                 if expected_revision is not None and int(expected_revision) != current_rev:
                     raise ValueError(
                         f"Revision conflict while approving review for memory {concept_id}: "
                         f"expected {expected_revision}, current is {current_rev}."
                     )
-                res = db.approve_snapshots(concept_id)
-                db.log_action(command="review_approve", concept_id=concept_id, concept_name=res.concept_name)
+                cname, msg = store.approve_snapshots(concept_id)
                 return {
                     "ok": True,
                     "action": "approved",
                     "concept_id": concept_id,
-                    "concept_name": res.concept_name,
-                    "message": res.message,
+                    "concept_name": cname,
+                    "message": msg,
                 }
-            finally:
-                db.close()
 
     def rollback_review(self, concept_id: int, *, expected_revision: int | None = None) -> dict[str, Any]:
-        """Roll back pending snapshots with optimistic revision guard and sidecar sync."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                meta = self._get_meta_map_locked(db, [concept_id]).get(concept_id)
-                current_rev = int(meta.get("revision", 1)) if meta else 1
+        """Roll back pending snapshots atomically with optimistic revision guard and embedding sync."""
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                row = store.conn.execute(
+                    "SELECT revision FROM memories WHERE id = ?", (concept_id,)
+                ).fetchone()
+                current_rev = int(row["revision"]) if row else 1
                 if expected_revision is not None and int(expected_revision) != current_rev:
                     raise ValueError(
                         f"Revision conflict while rolling back memory {concept_id}: "
                         f"expected {expected_revision}, current is {current_rev}."
                     )
 
-                res = db.rollback_snapshots(concept_id)
-                live_row = db.conn.execute(
-                    "SELECT id, name, content, when_to_read FROM concepts WHERE id = ?",
-                    (concept_id,),
-                ).fetchone()
+                res = store.rollback_snapshots(concept_id, default_world=self.profile.default_world)
+                if not res["deleted"] and res.get("reembed_doc"):
+                    emb_pair = self._compute_embedding_blob(res["reembed_doc"])
+                    if emb_pair is not None:
+                        blob, dims = emb_pair
+                        with store.conn:
+                            store.conn.execute(
+                                """
+                                INSERT INTO memory_embeddings
+                                    (memory_id, embedding, embedding_model, dimensions, updated_at)
+                                VALUES (?, ?, ?, ?, ?)
+                                ON CONFLICT(memory_id) DO UPDATE SET
+                                    embedding = excluded.embedding,
+                                    embedding_model = excluded.embedding_model,
+                                    dimensions = excluded.dimensions,
+                                    updated_at = excluded.updated_at
+                                """,
+                                (concept_id, blob, self.profile.embedding_model_id, dims, utc_now()),
+                            )
 
-                if live_row is None:
-                    with db.conn:
-                        db.conn.execute("DELETE FROM persona_memory_meta WHERE concept_id = ?", (concept_id,))
-                        db.conn.execute("DELETE FROM persona_memory_idempotency WHERE concept_id = ?", (concept_id,))
-                else:
-                    world = (meta or {}).get("world", self.profile.default_world)
-                    cue = live_row["when_to_read"] or ""
-                    chash = _content_hash(live_row["name"], live_row["content"] or "", world)
-                    next_rev = current_rev + 1
-                    now = _utc_now()
-                    with db.conn:
-                        db.conn.execute(
-                            """
-                            INSERT INTO persona_memory_meta (
-                                concept_id, kind, world, source, host, occurred_at,
-                                confidence, visibility, importance, revision, archived,
-                                cue_text, content_hash, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(concept_id) DO UPDATE SET
-                                revision = excluded.revision,
-                                cue_text = excluded.cue_text,
-                                content_hash = excluded.content_hash,
-                                updated_at = excluded.updated_at
-                            """,
-                            (
-                                concept_id,
-                                (meta or {}).get("kind", "episode"),
-                                world,
-                                (meta or {}).get("source", "conversation"),
-                                (meta or {}).get("host", self.profile.host),
-                                (meta or {}).get("occurred_at"),
-                                (meta or {}).get("confidence", "confirmed"),
-                                (meta or {}).get("visibility", "persona_private"),
-                                (meta or {}).get("importance", "medium"),
-                                next_rev,
-                                int(bool((meta or {}).get("archived", False))),
-                                cue,
-                                chash,
-                                now,
-                            ),
-                        )
-                    if self.semantic_enabled and (cue.strip() or (live_row["content"] or "").strip()):
-                        self._sync_local_embedding_locked(
-                            db,
-                            concept_id,
-                            _embedding_document(live_row["name"], cue, live_row["content"] or ""),
-                        )
-
-                db.log_action(command="review_rollback", concept_id=concept_id, concept_name=res.concept_name)
-                self._bump_boot_revision_locked(db)
-                self._refresh_boot_cache_locked(db)
+                store.bump_boot_revision()
+                self._refresh_boot_cache_locked(store)
                 return {
                     "ok": True,
                     "action": "rolled_back",
                     "concept_id": concept_id,
-                    "concept_name": res.concept_name,
-                    "deleted": live_row is None,
-                    "message": res.message,
+                    "concept_name": res["concept_name"],
+                    "deleted": res["deleted"],
+                    "message": res["message"],
                 }
-            finally:
-                db.close()
 
     def purge_memory(
         self,
@@ -2332,17 +1805,17 @@ class PersonaMemoryBridge:
         *,
         confirm_name: str,
         expected_revision: int | None = None,
+        allow_boot_mutation: bool = False,
     ) -> dict[str, Any]:
-        """Hard-forget a memory across content, aliases, embeddings, transitions, snapshots, and audit logs."""
+        """Hard-forget a memory in one single transaction across every table including FTS5 & audit log."""
         clean_confirm = (confirm_name or "").strip()
         if not clean_confirm:
             raise ValueError("confirm_name is required to permanently purge a memory.")
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:console")
-            try:
-                row = db.conn.execute(
-                    "SELECT id, name FROM concepts WHERE id = ?", (concept_id,)
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:console") as store:
+                row = store.conn.execute(
+                    "SELECT id, name, revision, is_boot FROM memories WHERE id = ?", (concept_id,)
                 ).fetchone()
                 if row is None:
                     raise ValueError(f"Memory {concept_id} not found.")
@@ -2351,77 +1824,55 @@ class PersonaMemoryBridge:
                     raise ValueError(
                         f"confirm_name mismatch: expected exact memory name {actual_name!r}."
                     )
-
-                meta = self._get_meta_map_locked(db, [concept_id]).get(concept_id)
-                current_rev = int(meta.get("revision", 1)) if meta else 1
+                current_rev = int(row["revision"])
                 if expected_revision is not None and int(expected_revision) != current_rev:
                     raise ValueError(
                         f"Revision conflict while purging memory {concept_id}: "
                         f"expected {expected_revision}, current is {current_rev}."
                     )
+                if self.profile.protect_boot_anchors and bool(row["is_boot"]) and not allow_boot_mutation:
+                    raise ValueError(
+                        f"Memory {concept_id} ({actual_name!r}) is a protected boot anchor; "
+                        "pass allow_boot_mutation=True to purge it."
+                    )
 
-                alias_rows = db.conn.execute(
-                    "SELECT alias FROM aliases WHERE concept_id = ?", (concept_id,)
-                ).fetchall()
-                alias_list = [str(r["alias"]) for r in alias_rows]
+                alias_cnt = int(
+                    store.conn.execute(
+                        "SELECT COUNT(*) FROM memory_aliases WHERE memory_id = ?", (concept_id,)
+                    ).fetchone()[0]
+                )
 
-                with db.conn:
-                    if alias_list:
-                        ph = ",".join("?" * len(alias_list))
-                        db.conn.execute(
-                            f"DELETE FROM concept_name_embeddings WHERE alias IN ({ph})",
-                            alias_list,
-                        )
-                    db.conn.execute("DELETE FROM concept_embeddings WHERE concept_id = ?", (concept_id,))
-                    db.conn.execute(
-                        "DELETE FROM concept_transitions WHERE from_concept_id = ? OR to_concept_id = ?",
+                with store.conn:
+                    store.conn.execute("DELETE FROM memory_fts WHERE rowid = ?", (concept_id,))
+                    store.conn.execute("DELETE FROM memory_embeddings WHERE memory_id = ?", (concept_id,))
+                    store.conn.execute(
+                        "DELETE FROM memory_transitions WHERE from_memory_id = ? OR to_memory_id = ?",
                         (concept_id, concept_id),
                     )
-                    db.conn.execute("DELETE FROM concept_tags WHERE concept_id = ?", (concept_id,))
-                    db.conn.execute("DELETE FROM aliases WHERE concept_id = ?", (concept_id,))
-                    db.conn.execute(
-                        "DELETE FROM compose_members WHERE parent_concept_id = ? OR member_concept_id = ?",
-                        (concept_id, concept_id),
-                    )
-                    db.conn.execute(
-                        "DELETE FROM inhibitions WHERE target_concept_id = ? OR inhibitor_concept_id = ?",
-                        (concept_id, concept_id),
-                    )
-                    db.conn.execute("DELETE FROM sensor_hooks WHERE sensor_concept_id = ?", (concept_id,))
-                    db.conn.execute("DELETE FROM tool_guards WHERE guard_concept_id = ?", (concept_id,))
-                    db.conn.execute(
-                        "DELETE FROM active_chain_instances WHERE chain_concept_id = ?", (concept_id,)
-                    )
-                    db.conn.execute(
-                        "DELETE FROM session_active_sensors WHERE concept_id = ?", (concept_id,)
-                    )
-                    db.conn.execute("DELETE FROM snapshots WHERE concept_id = ?", (concept_id,))
-                    db.conn.execute(
-                        "DELETE FROM persona_memory_idempotency WHERE concept_id = ?", (concept_id,)
-                    )
-                    db.conn.execute("DELETE FROM persona_memory_meta WHERE concept_id = ?", (concept_id,))
-                    db.conn.execute(
-                        "DELETE FROM cli_audit_log WHERE concept_id = ? OR concept_name = ?",
+                    store.conn.execute("DELETE FROM memory_tags WHERE memory_id = ?", (concept_id,))
+                    store.conn.execute("DELETE FROM memory_aliases WHERE memory_id = ?", (concept_id,))
+                    store.conn.execute("DELETE FROM memory_snapshots WHERE memory_id = ?", (concept_id,))
+                    store.conn.execute("DELETE FROM memory_idempotency WHERE memory_id = ?", (concept_id,))
+                    store.conn.execute(
+                        "DELETE FROM memory_audit_log WHERE memory_id = ? OR memory_name = ?",
                         (concept_id, actual_name),
                     )
-                    db.conn.execute("DELETE FROM concepts WHERE id = ?", (concept_id,))
+                    store.conn.execute("DELETE FROM memories WHERE id = ?", (concept_id,))
 
                 for seen_list in self._session_seen.values():
                     if concept_id in seen_list:
                         seen_list.remove(concept_id)
 
-                self._bump_boot_revision_locked(db)
-                self._refresh_boot_cache_locked(db)
+                store.bump_boot_revision()
+                self._refresh_boot_cache_locked(store)
                 return {
                     "ok": True,
                     "action": "purged",
                     "concept_id": concept_id,
                     "purged_name": actual_name,
-                    "purged_aliases": len(alias_list),
-                    "backup_notice": "已从当前主库彻底清除正文、别名、向量、快照及审计记录；如需彻底抹除历史副本，请同步清理旧备份文件。",
+                    "purged_aliases": alias_cnt,
+                    "backup_notice": "已从当前主库彻底清除正文、别名、全文索引、向量、快照及审计记录；如需彻底抹除历史副本，请同步清理旧备份文件。",
                 }
-            finally:
-                db.close()
 
     def list_backups(self) -> dict[str, Any]:
         """List validated SQLite backup files inside this profile's isolated backups directory."""
@@ -2459,31 +1910,40 @@ class PersonaMemoryBridge:
             raise FileNotFoundError(f"Backup not found: {clean}")
         return self.restore_db(target)
 
-    # ── Maintenance: Reindex Embeddings, Backup, Restore, Status ─────────────
+    # ── Maintenance: Reindex Embeddings, Rebuild FTS5, Backup, Restore, Status ─
+
+    def rebuild_fts(self) -> dict[str, Any]:
+        """Rebuild the FTS5 inverted index for all memories in this profile."""
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:rebuild-fts") as store:
+                t0 = time.perf_counter()
+                count = store.rebuild_all_fts()
+                return {
+                    "ok": True,
+                    "profile_id": self.profile.profile_id,
+                    "indexed": count,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
 
     def reindex_embeddings(self, *, force: bool = False) -> dict[str, Any]:
         """Re-compute missing, stale, or (when force=True) all local ONNX embeddings offline."""
         if not self.semantic_enabled:
-            raise OfflinePolicyError("Cannot reindex embeddings: profile is offline or local ONNX model is missing.")
+            raise OfflinePolicyError(
+                "Cannot reindex embeddings: profile is offline or local ONNX model is missing."
+            )
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:reindex")
-            try:
-                rows = db.conn.execute(
-                    "SELECT c.id, c.name, c.content, COALESCE(NULLIF(m.cue_text, ''), c.when_to_read) AS cue, ce.embedding_model "
-                    "FROM concepts c "
-                    "LEFT JOIN persona_memory_meta m ON m.concept_id = c.id "
-                    "LEFT JOIN concept_embeddings ce ON ce.concept_id = c.id "
-                    "WHERE COALESCE(m.archived, 0) = 0"
+        with self._lock:
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:reindex") as store:
+                rows = store.conn.execute(
+                    "SELECT m.id, m.name, m.cue_text, m.content, me.embedding_model "
+                    "FROM memories m "
+                    "LEFT JOIN memory_embeddings me ON me.memory_id = m.id "
+                    "WHERE m.archived = 0"
                 ).fetchall()
                 to_embed = [
-                    (
-                        int(r["id"]),
-                        (r["cue"] or "").strip(),
-                        _embedding_document(r["name"], r["cue"], r["content"]),
-                    )
+                    (int(r["id"]), embedding_document(r["name"], r["cue_text"], r["content"]))
                     for r in rows
-                    if _embedding_document(r["name"], r["cue"], r["content"]).strip()
+                    if embedding_document(r["name"], r["cue_text"], r["content"]).strip()
                     and (force or r["embedding_model"] != self.profile.embedding_model_id)
                 ]
                 if not to_embed:
@@ -2491,43 +1951,35 @@ class PersonaMemoryBridge:
 
                 t0 = time.perf_counter()
                 assert self._embedder is not None
-                from backend.embedding import embedding_to_blob
-
                 batch_size = 16
                 written = 0
-                now = _utc_now()
+                now = utc_now()
                 for start in range(0, len(to_embed), batch_size):
                     batch = to_embed[start : start + batch_size]
-                    vecs = self._embedder.embed([doc for _, _, doc in batch], is_query=False)
-                    with db.conn:
-                        for (cid, cue, _doc), vec in zip(batch, vecs):
-                            if cue:
-                                db.conn.execute(
-                                    "UPDATE concepts SET when_to_read = ? WHERE id = ? AND (when_to_read IS NULL OR when_to_read = '')",
-                                    (cue, cid),
-                                )
-                            db.conn.execute(
+                    vecs = self._embedder.embed([doc for _, doc in batch], is_query=False)
+                    with store.conn:
+                        for (mid, _doc), vec in zip(batch, vecs):
+                            store.conn.execute(
                                 """
-                                INSERT INTO concept_embeddings (concept_id, embedding, embedding_model, updated_at)
-                                VALUES (?, ?, ?, ?)
-                                ON CONFLICT(concept_id) DO UPDATE SET
+                                INSERT INTO memory_embeddings
+                                    (memory_id, embedding, embedding_model, dimensions, updated_at)
+                                VALUES (?, ?, ?, ?, ?)
+                                ON CONFLICT(memory_id) DO UPDATE SET
                                     embedding = excluded.embedding,
                                     embedding_model = excluded.embedding_model,
+                                    dimensions = excluded.dimensions,
                                     updated_at = excluded.updated_at
                                 """,
-                                (cid, embedding_to_blob(vec), self.profile.embedding_model_id, now),
+                                (mid, embedding_to_blob(vec), self.profile.embedding_model_id, len(vec), now),
                             )
                             written += 1
 
-                elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
                 return {
                     "ok": True,
                     "reindexed": written,
                     "model": self.profile.embedding_model_id,
-                    "elapsed_ms": elapsed_ms,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
                 }
-            finally:
-                db.close()
 
     def backup_db(self, dest_path: Path | None = None) -> dict[str, Any]:
         """Create an atomic, WAL-safe online SQLite backup."""
@@ -2561,27 +2013,23 @@ class PersonaMemoryBridge:
             }
 
     def restore_db(self, backup_path: Path) -> dict[str, Any]:
-        """Verify and restore a backup into the profile DB (taking a pre-restore safety backup first)."""
+        """Verify and restore a v2 or legacy v1 backup (taking a pre-restore safety backup first)."""
         src_path = Path(backup_path).resolve()
         if not src_path.is_file():
             raise FileNotFoundError(f"Backup file not found: {src_path}")
 
-        with self._lock, activate_local_policy(self.profile, self._embedder):
+        with self._lock:
             check_conn = sqlite3.connect(f"{src_path.as_uri()}?mode=ro", uri=True)
             try:
                 integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
                 if integrity != "ok":
                     raise ValueError(f"Backup failed integrity check: {integrity}")
-                tables = {
-                    r[0]
-                    for r in check_conn.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'"
-                    ).fetchall()
-                }
-                if "concepts" not in tables:
-                    raise ValueError("Backup is not a valid Horon/Persona Memory database.")
             finally:
                 check_conn.close()
+
+            bk_ver = detect_db_schema_version(src_path)
+            if bk_ver not in ("v1", "v2"):
+                raise ValueError("Backup is not a valid Persona Memory database.")
 
             pre_backup = None
             if self.profile.db_path.is_file():
@@ -2592,56 +2040,65 @@ class PersonaMemoryBridge:
             src_conn = sqlite3.connect(f"{src_path.as_uri()}?mode=ro", uri=True)
             dst_conn = sqlite3.connect(str(self.profile.db_path))
             try:
-                _apply_sqlite_pragmas(dst_conn)
+                apply_sqlite_pragmas(dst_conn)
                 src_conn.backup(dst_conn)
             finally:
                 dst_conn.close()
                 src_conn.close()
 
-            # Refresh boot cache after restore
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:restore")
-            try:
-                self._bump_boot_revision_locked(db)
-                self._refresh_boot_cache_locked(db)
-            finally:
-                db.close()
+            upgraded_from_v1 = False
+            if bk_ver == "v1":
+                migrate_v1_to_v2(
+                    self.profile.db_path,
+                    backups_dir=self.profile.backups_dir,
+                    default_world=self.profile.default_world,
+                    default_host=self.profile.host,
+                    create_backup=False,
+                    dry_run=False,
+                )
+                upgraded_from_v1 = True
+
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:restore") as store:
+                store.bump_boot_revision()
+                self._refresh_boot_cache_locked(store)
 
             return {
                 "ok": True,
                 "restored_from": str(src_path),
                 "pre_restore_backup": pre_backup,
+                "upgraded_from_v1": upgraded_from_v1,
             }
 
     def status(self) -> dict[str, Any]:
-        """Return health, counts, WAL mode, embedding coverage, and SQLite version."""
-        with self._lock, activate_local_policy(self.profile, self._embedder):
+        """Return health, counts, WAL mode, FTS5 count, embedding coverage, and SQLite version."""
+        with self._lock:
             if not self.profile.db_path.is_file():
                 return {
                     "ok": True,
                     "initialized": False,
                     "profile_id": self.profile.profile_id,
                     "db_path": str(self.profile.db_path),
+                    "engine": ENGINE_NAME,
+                    "schema_version": SCHEMA_VERSION,
                     "mode": self.profile.mode,
                     "semantic_enabled": self.semantic_enabled,
                 }
-            db = self._open_db(f"{self.profile.host}:{self.profile.profile_id}:status")
-            try:
-                journal = db.conn.execute("PRAGMA journal_mode").fetchone()[0]
-                integrity = db.conn.execute("PRAGMA quick_check").fetchone()[0]
-                total = db.conn.execute("SELECT COUNT(*) FROM concepts").fetchone()[0]
-                archived = db.conn.execute(
-                    "SELECT COUNT(*) FROM persona_memory_meta WHERE archived = 1"
-                ).fetchone()[0]
-                embedded = db.conn.execute(
-                    "SELECT COUNT(*) FROM concept_embeddings WHERE embedding_model = ?",
+            with self._open_store(f"{self.profile.host}:{self.profile.profile_id}:status") as store:
+                journal = store.conn.execute("PRAGMA journal_mode").fetchone()[0]
+                integrity = store.conn.execute("PRAGMA quick_check").fetchone()[0]
+                total = store.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+                archived = store.conn.execute("SELECT COUNT(*) FROM memories WHERE archived = 1").fetchone()[0]
+                embedded = store.conn.execute(
+                    "SELECT COUNT(*) FROM memory_embeddings WHERE embedding_model = ?",
                     (self.profile.embedding_model_id,),
                 ).fetchone()[0]
-                boot_cnt = db.conn.execute(
-                    "SELECT COUNT(*) FROM concept_tags WHERE tag = 'boot'"
+                boot_cnt = store.conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE is_boot = 1 AND archived = 0"
                 ).fetchone()[0]
-                pending_reviews = db.conn.execute(
-                    "SELECT COUNT(DISTINCT concept_id) FROM snapshots"
+                pending_reviews = store.conn.execute(
+                    "SELECT COUNT(DISTINCT memory_id) FROM memory_snapshots"
                 ).fetchone()[0]
+                fts_rows = store.conn.execute("SELECT COUNT(*) FROM memory_fts").fetchone()[0]
                 backups_cnt = 0
                 if self.profile.backups_dir.is_dir():
                     backups_cnt = sum(
@@ -2652,6 +2109,8 @@ class PersonaMemoryBridge:
                 return {
                     "ok": True,
                     "initialized": True,
+                    "engine": ENGINE_NAME,
+                    "schema_version": SCHEMA_VERSION,
                     "profile_id": self.profile.profile_id,
                     "display_name": self.profile.display_name,
                     "host": self.profile.host,
@@ -2664,6 +2123,7 @@ class PersonaMemoryBridge:
                     "active_concepts": max(0, int(total) - int(archived)),
                     "archived_concepts": int(archived),
                     "boot_concepts": int(boot_cnt),
+                    "fts_rows": int(fts_rows),
                     "pending_reviews": int(pending_reviews),
                     "backups_count": int(backups_cnt),
                     "embedded_current_model": int(embedded),
@@ -2671,5 +2131,3 @@ class PersonaMemoryBridge:
                     "semantic_enabled": self.semantic_enabled,
                     "embedder_loaded": bool(self._embedder and self._embedder.is_loaded),
                 }
-            finally:
-                db.close()

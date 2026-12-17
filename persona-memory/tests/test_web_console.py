@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 from persona_memory.bridge import PersonaMemoryBridge
 from persona_memory.config import (
     ProfileConfig,
-    default_horon_root,
     default_models_root,
     save_profile_to_registry,
 )
@@ -30,7 +29,6 @@ class WebConsoleTestSuite(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="pm_console_test_")
         self.home = Path(self._tmp.name)
-        self.horon_root = default_horon_root()
         self.models_root = default_models_root()
         self.token = "test-console-secret-token-123456"
 
@@ -42,7 +40,6 @@ class WebConsoleTestSuite(unittest.TestCase):
                 mode="offline",
                 memory_home=self.home,
                 models_root=self.models_root,
-                horon_root=self.horon_root,
             )
             save_profile_to_registry(prof)
             PersonaMemoryBridge(prof).ensure_initialized()
@@ -50,7 +47,6 @@ class WebConsoleTestSuite(unittest.TestCase):
         self.app = create_console_app(
             memory_home=self.home,
             models_root=self.models_root,
-            horon_root=self.horon_root,
             token=self.token,
             allow_test_host=True,
         )
@@ -301,14 +297,14 @@ class WebConsoleTestSuite(unittest.TestCase):
             conn = sqlite3.connect(str(db_path))
             try:
                 for sql, params in (
-                    ("SELECT COUNT(*) FROM concepts WHERE id = ?", (c4["id"],)),
-                    ("SELECT COUNT(*) FROM aliases WHERE concept_id = ?", (c4["id"],)),
-                    ("SELECT COUNT(*) FROM concept_tags WHERE concept_id = ?", (c4["id"],)),
-                    ("SELECT COUNT(*) FROM concept_embeddings WHERE concept_id = ?", (c4["id"],)),
-                    ("SELECT COUNT(*) FROM snapshots WHERE concept_id = ?", (c4["id"],)),
-                    ("SELECT COUNT(*) FROM persona_memory_meta WHERE concept_id = ?", (c4["id"],)),
+                    ("SELECT COUNT(*) FROM memories WHERE id = ?", (c4["id"],)),
+                    ("SELECT COUNT(*) FROM memory_aliases WHERE memory_id = ?", (c4["id"],)),
+                    ("SELECT COUNT(*) FROM memory_tags WHERE memory_id = ?", (c4["id"],)),
+                    ("SELECT COUNT(*) FROM memory_fts WHERE rowid = ?", (c4["id"],)),
+                    ("SELECT COUNT(*) FROM memory_embeddings WHERE memory_id = ?", (c4["id"],)),
+                    ("SELECT COUNT(*) FROM memory_snapshots WHERE memory_id = ?", (c4["id"],)),
                     (
-                        "SELECT COUNT(*) FROM cli_audit_log WHERE concept_id = ? OR concept_name = ?",
+                        "SELECT COUNT(*) FROM memory_audit_log WHERE memory_id = ? OR memory_name = ?",
                         (c4["id"], "周末湖边散步计划复述"),
                     ),
                 ):
@@ -337,7 +333,6 @@ class WebConsoleTestSuite(unittest.TestCase):
                 mode="local-onnx",
                 memory_home=self.home,
                 models_root=self.models_root,
-                horon_root=self.horon_root,
             )
             save_profile_to_registry(prof)
             PersonaMemoryBridge(prof).ensure_initialized()

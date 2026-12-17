@@ -1,8 +1,8 @@
-# Persona Memory · 分角色本地离线长期记忆系统与侧边栏控制台
+# Persona Memory v2.0 · 分角色本地离线长期记忆系统与侧边栏控制台
 
-面向 **Google Antigravity Custom Agents** 的分角色、本地优先（Local-First）长期记忆引擎与原生侧边栏 MCP App 控制台。
+面向 **Google Antigravity Custom Agents** 的零外部上游依赖、本地优先（Local-First）分角色长期记忆引擎与原生侧边栏 MCP App 控制台。
 
-> **Upstream Attribution**：本产品使用 [Horon](https://github.com/Dataojitori/horon)（Apache-2.0，含归属要求）作为只读上游概念图谱与 SQLite 存储引擎，详见 [`NOTICE`](./NOTICE)。
+> **v2.0 架构说明**：v2.0 已彻底去除外部上游依赖，全面升级为基于 Python 标准库 `sqlite3`（原生 **FTS5 中文 2-gram + ASCII 倒排索引**）与可选纯 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`）的自研原生存储内核，并内置 v1 → v2 无损自动迁移工具（`migrate-v1-to-v2`）。
 >
 > **开源发布说明**：本目录为完整脱敏后的公开快照版（移除了个人角色设定与本机路径依赖），便于社区复用与参考；日常新特性与实验主要在作者私有环境迭代，后续按需同步公开版。
 
@@ -10,16 +10,17 @@
 
 ## 核心特性
 
-1. **物理级多角色隔离（Zero Cross-Persona Leakage）**
-   - 每个角色 profile 拥有独立 SQLite 数据库（默认位于 `~/.gemini/config/agent-data/persona-memory/profiles/<profile_id>/memory.db`，可通过 `PERSONA_MEMORY_HOME` 自定义）与独立 MCP 服务名（`--profile <profile_id>`）。
-   - 对话工具绝不暴露 `db_path` 或 `persona_id` 参数；支持单进程并发锁（`RLock` + SQLite WAL + `busy_timeout=10000`）。
-2. **硬隔离零外网请求（Zero Outbound HTTP）**
-   - `persona_memory/horon_guard.py` 启动时自动清理继承的远程/云端环境变量（`HORON_REMOTE_KEY`、`HORON_*_API_KEY` 等），并拦截 Horon 内部所有外部 LLM/Embedding HTTP 路径。
-   - 仅支持 `local-onnx`（纯本地 CPU 向量推理）或 `offline`（纯词法/别名/Tag/共读检索），零数据外发。
-3. **可插拔纯 CPU ONNX 本地向量（0 GPU 显存占用）**
-   - 桌面端推荐 **`Qwen3-Embedding-0.6B` INT8 ONNX**（`CPUExecutionProvider`，EOS + last-token pooling，不抢占本地 ComfyUI 等 GPU 显存，单次检索中位延迟约 40–65 ms）。
-   - 同时内置 **`bge`** provider（适配 `BAAI/bge-base-zh-v1.5` / `bge-small-zh-v1.5` 等轻量模型）。
-   - 向量编码自动融合「标题 + 触发书腰 + 正文前 360 字」；结合中文无空格长句实词补强、单调混合融合公式、以及按 `world` + `kind` + 技术词密度分层的防噪音降权（工作区日志在日常闲聊时降权，但日常感悟顺嘴提及写代码/开源绝不误伤）。
+1. **零外部上游依赖与单事务 ACID（Zero External Engine）**
+   - 原生精简 SQLite Schema（`memories` / `memory_aliases` / `memory_tags` / `memory_fts` / `memory_embeddings` / `memory_transitions` / `memory_snapshots` / `memory_idempotency` / `memory_sessions` / `memory_kv` / `memory_audit_log`）。
+   - 每次新建、修订、审校回滚或彻底遗忘（Hard Purge）均在**单一 SQLite 事务**中同步主表、别名、标签、FTS5 全文索引、向量、快照与审计日志，彻底杜绝半残孤儿记录。
+   - 每个角色 profile 拥有独立 SQLite 数据库（默认位于 `~/.gemini/config/agent-data/persona-memory/profiles/<profile_id>/memory.db`，可通过 `PERSONA_MEMORY_HOME` 自定义）与独立 MCP 服务名（`--profile <profile_id>`），对话工具绝不暴露 `db_path` 或 `persona_id` 参数。
+2. **架构级零外网请求（Zero Outbound HTTP）**
+   - 引擎内部不存在任何第三方远程 LLM / Embedding HTTP 客户端，且不落盘原始对话用户/助手消息。
+   - 仅支持 `local-onnx`（纯本地 CPU 单次向量推理）或 `offline`（纯 FTS5 / 别名 / Tag / 共读检索），零数据外发。
+3. **原生 SQLite FTS5 + 可插拔纯 CPU ONNX 混合检索（0 GPU 显存占用）**
+   - 词法层采用 SQLite FTS5 `unicode61` 配合确定性中文 2-gram 与 ASCII 分词，无空格中文长句与精确词组均走 O(log N) 倒排索引。
+   - 桌面端语义层推荐 **`Qwen3-Embedding-0.6B` INT8 ONNX**（`CPUExecutionProvider`，EOS + last-token pooling，0 显卡显存占用，单次写库严格仅计算一次富文本向量，中文评测 Top-1 100%、中位延迟约 43 ms）。
+   - 同时内置 **`bge`** provider（适配 `BAAI/bge-base-zh-v1.5` / `bge-small-zh-v1.5` 等轻量模型），配合单调混合融合与按 `world` + `kind` + 技术词密度分层的防噪音降权（工作日志在日常闲聊时降权，日常情感感悟顺嘴提及写代码/开源零误伤）。
 4. **缓存友好的轻量 Hook（`hooks/session-hook.mjs`）**
    - 纯零依赖 Node.js 脚本（~15 ms，不拉起 Python，不落盘原始聊天记录，不做强制续写）。
    - 仅在 `SessionStart`（新会话）或检测到 Antigravity `/compact` 生成新 `CHECKPOINT` 时注入一次轻提醒，所有普通回合返回 `{}`，保护 Prompt Cache 前缀命中率。
@@ -49,15 +50,11 @@ mkdir -p ~/.gemini/config/plugins/persona-memory
 cp -R ./persona-memory/. ~/.gemini/config/plugins/persona-memory/
 ```
 
-### 第 2 步：准备只读上游 Horon 与 Python 依赖（Python 3.12+ / 3.14）
+### 第 2 步：安装 Python 依赖（Python 3.12+ / 3.14，无需克隆任何外部仓库）
 
 ```powershell
 cd "$env:USERPROFILE\.gemini\config\plugins\persona-memory"
 
-# 1) 浅克隆只读上游 Horon 到 vendor/horon（无需修改上游代码）
-git clone --depth 1 https://github.com/Dataojitori/horon.git vendor/horon
-
-# 2) 创建虚拟环境并安装依赖
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --only-binary :all: -r requirements.txt
 # macOS / Linux: ./.venv/bin/python -m pip install -r requirements.txt
@@ -67,7 +64,7 @@ python -m venv .venv
 
 ### 第 3 步：（可选）下载本地 CPU ONNX 向量模型
 
-- **离线零模型模式**：如果你暂不下载向量权重，初始化角色时传 `--mode offline` 即可直接启用关键词、无空格中文实词、别名、Tag、`boot` 锚点与共读关联检索。
+- **离线零模型模式**：如果你暂不下载向量权重，初始化角色时传 `--mode offline` 即可直接启用原生 SQLite FTS5 中文全文检索、别名、Tag、`boot` 锚点与共读关联检索。
 - **推荐语义模式（`local-onnx`）**：将 `Qwen3-Embedding-0.6B` ONNX INT8 权重（`model_int8.onnx`、`tokenizer.json`、`config.json`、`tokenizer_config.json`、`special_tokens_map.json`）放入 `~/.gemini/config/plugins/persona-memory/models/qwen3-embedding-0.6b-onnx/`（或通过 `PERSONA_MEMORY_MODEL_DIR` 指向你的本地模型目录）。
 
 ### 第 4 步：初始化角色记忆库并挂载到 Custom Agent
@@ -76,6 +73,12 @@ python -m venv .venv
 # 初始化一个隔离角色记忆库（如不使用向量模型，把 local-onnx 改为 offline）
 python run_cli.py init-profile --profile example-companion --display-name "示例角色" --mode local-onnx
 ```
+
+> **从 v1.x 升级？** 内置无损迁移工具会自动生成并校验 `pre-v2-migration-*.db` 备份后再逐行核验升级：
+> ```powershell
+> python run_cli.py migrate-v1-to-v2 --all --dry-run
+> python run_cli.py migrate-v1-to-v2 --all
+> ```
 
 参考 [`examples/agent.md`](./examples/agent.md) 与 [`examples/hooks.json`](./examples/hooks.json) 将 `memory-<profile>` 和 `session-hook.mjs` 挂载到你自己的 `~/.gemini/config/agents/<name>/` 即可。
 
@@ -86,20 +89,21 @@ python run_cli.py init-profile --profile example-companion --display-name "示�
 ## 常用维护命令与评测
 
 ```powershell
-# 查看状态与 SQLite 完整性
+# 查看状态、FTS5 索引数与 SQLite 完整性
 python run_cli.py status --profile <profile_id>
 
-# WAL 安全在线备份与恢复
+# WAL 安全在线备份与恢复（支持自动升级旧版 v1 备份）
 python run_cli.py backup --profile <profile_id>
 python run_cli.py restore --profile <profile_id> --from <backup.db>
 
 # 本地扫描重复、别名撞车与潜在偏好矛盾
 python run_cli.py conflicts --profile <profile_id>
 
-# 离线重算向量（--force 为全量重算）
+# 离线重算向量（--force 为全量重算）或重建 FTS5 全文索引
 python run_cli.py reindex-embeddings --profile <profile_id> --force
+python run_cli.py rebuild-fts --profile <profile_id>
 
-# 彻底遗忘某条记忆（清除正文、别名、向量、快照及审计表残留）
+# 彻底遗忘某条记忆（单事务清除正文、别名、FTS5、向量、快照及审计表残留）
 python run_cli.py purge --profile <profile_id> --id <id> --confirm-name "<精确标题>"
 
 # 备用：独立本机回环浏览器控制台（127.0.0.1）

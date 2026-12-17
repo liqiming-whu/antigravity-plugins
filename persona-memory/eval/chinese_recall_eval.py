@@ -26,9 +26,9 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-_win_site = ROOT / ".venv" / "Lib" / "site-packages"
-if _win_site.is_dir():
-    site.addsitedir(str(_win_site))
+VENV_SITE = ROOT / ".venv" / "Lib" / "site-packages"
+if VENV_SITE.is_dir():
+    site.addsitedir(str(VENV_SITE))
 for _posix_site in glob.glob(str(ROOT / ".venv" / "lib" / "python*" / "site-packages")):
     if Path(_posix_site).is_dir():
         site.addsitedir(_posix_site)
@@ -36,9 +36,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PERSONA_MEMORY_MODEL_DIR", str((ROOT / "models").resolve()))
 
 from persona_memory.bridge import PersonaMemoryBridge  # noqa: E402
-from persona_memory.config import ProfileConfig, default_horon_root, default_models_root  # noqa: E402
+from persona_memory.config import ProfileConfig, default_models_root  # noqa: E402
 
 
 SYNTHETIC_MEMORIES: list[dict[str, Any]] = [
@@ -338,7 +339,6 @@ def run_benchmark(
                 model_filename=model_filename,
                 memory_home=Path(tmp),
                 models_root=default_models_root(),
-                horon_root=default_horon_root(),
             )
             bridge = PersonaMemoryBridge(profile)
             if not bridge.semantic_enabled:

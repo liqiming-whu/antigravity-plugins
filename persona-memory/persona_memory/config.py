@@ -24,25 +24,6 @@ def default_memory_home() -> Path:
     return (Path.home() / ".gemini" / "config" / "agent-data" / "persona-memory").resolve()
 
 
-def default_horon_root() -> Path:
-    override = os.environ.get("PERSONA_MEMORY_HORON_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    # Portable discovery order:
-    # 1. <plugin_root>/vendor/horon (recommended self-contained layout)
-    # 2. <plugin_root>/../horon
-    # 3. <plugin_root>/../../horon
-    candidates = [
-        PACKAGE_ROOT / "vendor" / "horon",
-        PACKAGE_ROOT.parent / "horon",
-        PACKAGE_ROOT.parent.parent / "horon",
-    ]
-    for cand in candidates:
-        if (cand / "backend" / "db.py").is_file():
-            return cand.resolve()
-    return candidates[0].resolve()
-
-
 def default_models_root() -> Path:
     override = os.environ.get("PERSONA_MEMORY_MODEL_DIR", "").strip()
     if override:
@@ -86,10 +67,10 @@ class ProfileConfig:
     query_instruction: str = "根据当前对话情境检索最相关的角色长期记忆"
     default_world: str = "daily"
     tech_demotion: bool = True
+    protect_boot_anchors: bool = False
     max_boot_chars: int = 8000
     memory_home: Path = field(default_factory=default_memory_home)
     models_root: Path = field(default_factory=default_models_root)
-    horon_root: Path = field(default_factory=default_horon_root)
 
     def __post_init__(self) -> None:
         pid = validate_profile_id(self.profile_id)
@@ -158,7 +139,7 @@ class ProfileConfig:
         return target
 
     def to_registry_entry(self) -> dict[str, Any]:
-        return {
+        entry: dict[str, Any] = {
             "profile_id": self.profile_id,
             "display_name": self.display_name,
             "host": self.host,
@@ -173,6 +154,9 @@ class ProfileConfig:
             "tech_demotion": self.tech_demotion,
             "max_boot_chars": self.max_boot_chars,
         }
+        if self.protect_boot_anchors:
+            entry["protect_boot_anchors"] = True
+        return entry
 
 
 def registry_path(memory_home: Path | None = None) -> Path:
@@ -205,7 +189,7 @@ def save_profile_to_registry(profile: ProfileConfig) -> Path:
         if isinstance(loaded, dict):
             existing = loaded.get("profiles", loaded) if isinstance(loaded.get("profiles"), dict) else loaded
     existing[profile.profile_id] = profile.to_registry_entry()
-    payload = {"version": 1, "profiles": existing}
+    payload = {"version": 2, "profiles": existing}
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -217,19 +201,13 @@ def resolve_profile(
     *,
     memory_home: Path | None = None,
     models_root: Path | None = None,
-    horon_root: Path | None = None,
     mode_override: str | None = None,
     allow_unregistered: bool = False,
 ) -> ProfileConfig:
-    """Resolve a profile strictly from the local whitelisted registry.
-
-    If `allow_unregistered=True` (for controlled bootstrap/first-run init),
-    constructs a safe default profile locked inside `<memory_home>/profiles/<profile_id>`.
-    """
+    """Resolve a profile strictly from the local whitelisted registry."""
     pid = validate_profile_id(profile_id)
     home = (memory_home or default_memory_home()).resolve()
     models = (models_root or default_models_root()).resolve()
-    horon = (horon_root or default_horon_root()).resolve()
 
     registry = load_profiles_registry(home)
     entry = registry.get(pid)
@@ -244,7 +222,7 @@ def resolve_profile(
     if not isinstance(entry, dict):
         raise ValueError(f"Invalid registry entry for profile {pid!r}")
 
-    mode = (mode_override or os.environ.get("PERSONA_MEMORY_MODE", "").strip() or entry.get("mode", "local-onnx"))
+    mode = mode_override or os.environ.get("PERSONA_MEMORY_MODE", "").strip() or entry.get("mode", "local-onnx")
     return ProfileConfig(
         profile_id=pid,
         display_name=str(entry.get("display_name") or pid),
@@ -264,8 +242,8 @@ def resolve_profile(
         ),
         default_world=str(entry.get("default_world") or "daily"),
         tech_demotion=bool(entry.get("tech_demotion", True)),
+        protect_boot_anchors=bool(entry.get("protect_boot_anchors", False)),
         max_boot_chars=int(entry.get("max_boot_chars") or 8000),
         memory_home=home,
         models_root=models,
-        horon_root=horon,
     )

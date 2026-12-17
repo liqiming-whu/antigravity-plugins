@@ -29,7 +29,6 @@ from app_server import (  # noqa: E402
 from persona_memory.bridge import PersonaMemoryBridge  # noqa: E402
 from persona_memory.config import (  # noqa: E402
     ProfileConfig,
-    default_horon_root,
     default_models_root,
     save_profile_to_registry,
 )
@@ -43,7 +42,6 @@ class McpAppConsoleTestSuite(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="pm_mcp_app_test_")
         self.home = Path(self._tmp.name)
-        self.horon_root = default_horon_root()
         self.models_root = default_models_root()
 
         for pid, name in (("alpha", "角色甲"), ("beta", "角色乙")):
@@ -53,7 +51,6 @@ class McpAppConsoleTestSuite(unittest.TestCase):
                 mode="offline",
                 memory_home=self.home,
                 models_root=self.models_root,
-                horon_root=self.horon_root,
             )
             save_profile_to_registry(prof)
             PersonaMemoryBridge(prof).ensure_initialized()
@@ -61,7 +58,6 @@ class McpAppConsoleTestSuite(unittest.TestCase):
         self.server = PersonaConsoleAppServer(
             memory_home=self.home,
             models_root=self.models_root,
-            horon_root=self.horon_root,
             panel_html_path=PLUGIN_SERVER_DIR / "panel.html",
         )
 
@@ -95,7 +91,6 @@ class McpAppConsoleTestSuite(unittest.TestCase):
         non_ui = PersonaConsoleAppServer(
             memory_home=self.home,
             models_root=self.models_root,
-            horon_root=self.horon_root,
             panel_html_path=PLUGIN_SERVER_DIR / "panel.html",
         )
         non_ui.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -246,7 +241,6 @@ class McpAppConsoleTestSuite(unittest.TestCase):
 
         env = dict(os.environ)
         env["PERSONA_MEMORY_PKG_ROOT"] = str(PKG_ROOT)
-        env["PERSONA_MEMORY_HORON_ROOT"] = str(self.horon_root)
         env["PERSONA_MEMORY_MODEL_DIR"] = str(self.models_root)
         env["PERSONA_MEMORY_HOME"] = str(self.home)
         env["PYTHONUTF8"] = "1"

@@ -9,7 +9,7 @@ Security & isolation invariants:
     and namespaced as `<host>:<profile_id>:<conversation_id>` (never hijacked by inherited env vars).
   - All errors return spec-compliant MCP `CallToolResult(is_error=True, ...)` JSON so the model
     never mistakes a failed write for a successful one.
-  - Zero outbound HTTP calls (`horon_guard` scrubs cloud keys and blocks `backend.llm._post_json`).
+  - Architecturally zero outbound HTTP calls (native SQLite + FTS5 + local CPU ONNX; no HTTP clients).
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from pydantic import Field
 
 from .bridge import PersonaMemoryBridge
 from .config import load_profiles_registry, resolve_profile, save_profile_to_registry
-from .horon_guard import scrub_cloud_env
 
 _PROCESS_FALLBACK_ID = uuid.uuid4().hex[:12]
 
@@ -323,9 +322,7 @@ def build_mcp_server(bridge: PersonaMemoryBridge, server_name: str | None = None
 
 
 def main(argv: list[str] | None = None) -> None:
-    scrub_cloud_env()
-
-    parser = argparse.ArgumentParser(description="Persona Memory Bridge MCP Server (stdio)")
+    parser = argparse.ArgumentParser(description="Persona Memory v2.0 MCP Server (stdio)")
     parser.add_argument("--profile", required=True, help="Registered profile_id to lock this server to")
     parser.add_argument("--display-name", default=None, help="Optional display name when using --auto-init")
     parser.add_argument("--server-name", default=None, help="Optional MCP server display name")

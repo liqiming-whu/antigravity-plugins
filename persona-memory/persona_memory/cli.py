@@ -10,14 +10,12 @@ from pathlib import Path
 from .bridge import PersonaMemoryBridge
 from .config import (
     ProfileConfig,
-    default_horon_root,
     default_memory_home,
     default_models_root,
     load_profiles_registry,
     resolve_profile,
     save_profile_to_registry,
 )
-from .horon_guard import scrub_cloud_env
 
 
 def _emit(data: dict) -> None:
@@ -27,9 +25,7 @@ def _emit(data: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    scrub_cloud_env()
-
-    parser = argparse.ArgumentParser(description="Persona Memory Bridge Admin CLI")
+    parser = argparse.ArgumentParser(description="Persona Memory v2.0 Admin CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init-profile", help="Register and initialize an isolated character profile DB")
@@ -60,6 +56,14 @@ def main(argv: list[str] | None = None) -> None:
     p_reindex = sub.add_parser("reindex-embeddings", help="Offline local ONNX re-embedding")
     p_reindex.add_argument("--profile", required=True)
     p_reindex.add_argument("--force", action="store_true", help="Re-embed all active memories even if model matches")
+
+    p_fts = sub.add_parser("rebuild-fts", help="Rebuild the native SQLite FTS5 inverted index")
+    p_fts.add_argument("--profile", required=True)
+
+    p_mig = sub.add_parser("migrate-v1-to-v2", help="Losslessly migrate v1 Horon DB(s) to v2 Native SQLite schema")
+    p_mig.add_argument("--profile", default=None, help="Single profile_id to migrate (omit with --all)")
+    p_mig.add_argument("--all", action="store_true", help="Migrate all registered profiles")
+    p_mig.add_argument("--dry-run", action="store_true", help="Verify lossless migration on staging copy without modifying live DB")
 
     p_conflicts = sub.add_parser("conflicts", help="Scan a profile for near-duplicates and potential contradictions")
     p_conflicts.add_argument("--profile", required=True)
@@ -98,7 +102,6 @@ def main(argv: list[str] | None = None) -> None:
                 default_world=args.default_world,
                 memory_home=default_memory_home(),
                 models_root=default_models_root(),
-                horon_root=default_horon_root(),
             )
             reg_file = save_profile_to_registry(profile)
             bridge = PersonaMemoryBridge(profile)
@@ -109,6 +112,23 @@ def main(argv: list[str] | None = None) -> None:
 
         if args.command == "list-profiles":
             _emit({"ok": True, "profiles": load_profiles_registry()})
+            return
+
+        if args.command == "migrate-v1-to-v2":
+            if args.all:
+                reg = load_profiles_registry()
+                results = {}
+                for pid in sorted(reg.keys()):
+                    prof = resolve_profile(pid)
+                    br = PersonaMemoryBridge(prof)
+                    results[pid] = br.migrate_v1_to_v2(dry_run=bool(args.dry_run))
+                _emit({"ok": True, "dry_run": bool(args.dry_run), "results": results})
+                return
+            if not args.profile:
+                raise ValueError("Specify --profile <id> or --all.")
+            prof = resolve_profile(args.profile)
+            br = PersonaMemoryBridge(prof)
+            _emit(br.migrate_v1_to_v2(dry_run=bool(args.dry_run)))
             return
 
         profile = resolve_profile(args.profile)
@@ -122,6 +142,8 @@ def main(argv: list[str] | None = None) -> None:
             _emit(bridge.restore_db(Path(args.src)))
         elif args.command == "reindex-embeddings":
             _emit(bridge.reindex_embeddings(force=bool(args.force)))
+        elif args.command == "rebuild-fts":
+            _emit(bridge.rebuild_fts())
         elif args.command == "conflicts":
             _emit(bridge.scan_conflicts(sim_threshold=args.sim_threshold))
         elif args.command == "purge":

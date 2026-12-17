@@ -19,7 +19,6 @@ from typing import Any
 
 from persona_memory.bridge import PersonaMemoryBridge
 from persona_memory.config import (
-    default_horon_root,
     default_memory_home,
     default_models_root,
     load_profiles_registry,
@@ -27,10 +26,9 @@ from persona_memory.config import (
     validate_profile_id,
 )
 from persona_memory.embedder import LocalOnnxEmbedder
-from persona_memory.horon_guard import scrub_cloud_env
 
 SERVER_NAME = "persona-memory-console"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "2.0.0"
 PANEL_APP_URI = "ui://persona-memory-console/panel.html"
 PANEL_APP_MIME_TYPE = "text/html;profile=mcp-app"
 MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui"
@@ -341,13 +339,10 @@ class PersonaConsoleAppServer:
         *,
         memory_home: Path | None = None,
         models_root: Path | None = None,
-        horon_root: Path | None = None,
         panel_html_path: Path | None = None,
     ) -> None:
-        scrub_cloud_env()
         self.memory_home = (memory_home or default_memory_home()).resolve()
         self.models_root = (models_root or default_models_root()).resolve()
-        self.horon_root = (horon_root or default_horon_root()).resolve()
         self.panel_html_path = (panel_html_path or DEFAULT_PANEL_HTML_PATH).resolve()
 
         self._lock = threading.RLock()
@@ -390,7 +385,6 @@ class PersonaConsoleAppServer:
             pid,
             memory_home=self.memory_home,
             models_root=self.models_root,
-            horon_root=self.horon_root,
             allow_unregistered=False,
         )
         with self._lock:
