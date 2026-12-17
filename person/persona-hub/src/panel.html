@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>人设控制台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ph-bg: var(--color-background-primary, #f7f8fb);
+      --ph-card: var(--color-background-secondary, #ffffff);
+      --ph-surface: var(--color-background-tertiary, #f1f3f8);
+      --ph-border: var(--color-border-primary, rgba(15, 23, 42, 0.12));
+      --ph-text: var(--color-text-primary, #0f172a);
+      --ph-subtext: var(--color-text-secondary, #475569);
+      --ph-faint: var(--color-text-tertiary, #64748b);
+      --ph-primary: var(--color-ring-primary, #6366f1);
+      --ph-primary-soft: rgba(99, 102, 241, 0.14);
+      --ph-emerald: #10b981;
+      --ph-emerald-soft: rgba(16, 185, 129, 0.16);
+      --ph-amber: #f59e0b;
+      --ph-amber-soft: rgba(245, 158, 11, 0.16);
+      --ph-rose: #f43f5e;
+      --ph-rose-soft: rgba(244, 63, 94, 0.16);
+      --ph-sky: #0ea5e9;
+      --ph-sky-soft: rgba(14, 165, 233, 0.16);
+      --ph-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+    }
+
+    html[data-theme="dark"] {
+      --ph-bg: var(--color-background-primary, #13151a);
+      --ph-card: var(--color-background-secondary, #1b1e26);
+      --ph-surface: var(--color-background-tertiary, #242834);
+      --ph-border: var(--color-border-primary, rgba(226, 232, 240, 0.14));
+      --ph-text: var(--color-text-primary, #eef2f8);
+      --ph-subtext: var(--color-text-secondary, #a8b3c7);
+      --ph-faint: var(--color-text-tertiary, #7f8ca3);
+      --ph-primary: var(--color-ring-primary, #818cf8);
+      --ph-primary-soft: rgba(129, 140, 248, 0.18);
+      --ph-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 18px 20px 28px;
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+      font-size: 13px;
+      line-height: 1.55;
+      background: var(--ph-bg);
+      color: var(--ph-text);
+    }
+
+    .shell {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 2px 2px 4px;
+    }
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+      color: var(--ph-text);
+    }
+    .title-sub {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ph-subtext);
+    }
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ph-subtext);
+      background: var(--ph-card);
+      border: 1px solid var(--ph-border);
+      padding: 5px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .live-pill:hover {
+      border-color: var(--ph-primary);
+      color: var(--ph-text);
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ph-emerald);
+      box-shadow: 0 0 6px var(--ph-emerald);
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (min-width: 820px) {
+      .layout {
+        grid-template-columns: minmax(0, 1.12fr) minmax(300px, 0.88fr);
+      }
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .card {
+      background: var(--ph-card);
+      border: 1px solid var(--ph-border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: var(--ph-shadow);
+    }
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .section-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--ph-subtext);
+    }
+    .alert-banner {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      background: var(--ph-amber-soft);
+      color: var(--ph-text);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+    .hidden { display: none !important; }
+
+    .persona-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .avatar-ring {
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+      object-fit: cover;
+      border: 2px solid var(--ph-primary);
+      flex-shrink: 0;
+      background: var(--ph-surface);
+    }
+    .avatar-placeholder {
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+      border: 2px solid var(--ph-border);
+      background: var(--ph-surface);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      flex-shrink: 0;
+    }
+    .persona-title-area {
+      flex: 1;
+      min-width: 0;
+    }
+    .persona-name-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .persona-name {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+      color: var(--ph-text);
+    }
+
+    .tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .tag-active { background: var(--ph-emerald-soft); color: var(--ph-emerald); }
+    .tag-preview { background: var(--ph-primary-soft); color: var(--ph-text); }
+    .tag-none { background: var(--ph-surface); color: var(--ph-subtext); }
+    .tag-amber { background: var(--ph-amber-soft); color: var(--ph-amber); }
+
+    .status-badge {
+      display: inline-block;
+      margin-top: 5px;
+      font-size: 11.5px;
+      padding: 2px 9px;
+      border-radius: 6px;
+      background: var(--ph-primary-soft);
+      color: var(--ph-text);
+      font-weight: 500;
+    }
+    .status-badge.rose { background: var(--ph-rose-soft); color: var(--ph-rose); }
+    .status-badge.emerald { background: var(--ph-emerald-soft); color: var(--ph-emerald); }
+    .status-badge.amber { background: var(--ph-amber-soft); color: var(--ph-amber); }
+    .status-badge.sky { background: var(--ph-sky-soft); color: var(--ph-sky); }
+
+    .persona-desc {
+      font-size: 12.5px;
+      color: var(--ph-subtext);
+      margin: 8px 0 12px;
+    }
+
+    .view-switcher {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 12px;
+      background: var(--ph-surface);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--ph-border);
+    }
+    .view-btn {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--ph-subtext);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .view-btn:hover { color: var(--ph-text); }
+    .view-btn.active {
+      background: var(--ph-card);
+      color: var(--ph-text);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+    }
+
+    .portrait-wrap {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      width: 100%;
+      min-height: 220px;
+      margin: 4px 0 2px;
+    }
+    .portrait-img {
+      width: auto;
+      max-width: 100%;
+      max-height: 500px;
+      border-radius: 14px;
+      border: 1px solid var(--ph-border);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+      display: block;
+    }
+    .portrait-loading {
+      width: 100%;
+      max-width: 320px;
+      height: 240px;
+      border-radius: 14px;
+      border: 1px dashed var(--ph-border);
+      background: var(--ph-surface);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ph-faint);
+      font-size: 12px;
+    }
+
+    .prompts-list {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .prompt-btn {
+      text-align: left;
+      font-size: 12px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--ph-border);
+      background: var(--ph-surface);
+      color: var(--ph-text);
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .prompt-btn:hover { border-color: var(--ph-primary); }
+
+    .roster-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      gap: 8px;
+    }
+    .roster-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 10px 8px;
+      border-radius: 10px;
+      border: 1px solid var(--ph-border);
+      background: var(--ph-surface);
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.15s;
+    }
+    .roster-item:hover { border-color: var(--ph-primary); }
+    .roster-item.selected {
+      border-color: var(--ph-primary);
+      background: var(--ph-primary-soft);
+    }
+    .roster-avatar {
+      width: 46px;
+      height: 46px;
+      border-radius: 11px;
+      object-fit: cover;
+      margin-bottom: 6px;
+      background: var(--ph-card);
+      border: 1px solid var(--ph-border);
+    }
+    .roster-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ph-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+    .roster-state {
+      font-size: 11px;
+      color: var(--ph-subtext);
+      margin-top: 2px;
+      font-weight: 500;
+    }
+    .roster-state.on {
+      color: var(--ph-emerald);
+      font-weight: 700;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .metric-box {
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .metric-label {
+      font-size: 11.5px;
+      color: var(--ph-subtext);
+      font-weight: 500;
+    }
+    .metric-val {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ph-text);
+      margin-top: 3px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .bar-wrap { margin-top: 6px; }
+    .bar-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ph-subtext);
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+    .bar-track {
+      width: 100%;
+      height: 8px;
+      background: var(--ph-surface);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--ph-primary);
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+    .bar-fill.emerald { background: var(--ph-emerald); }
+    .bar-fill.amber { background: var(--ph-amber); }
+    .bar-fill.rose { background: var(--ph-rose); }
+
+    .fallback-box {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 14px;
+      border-radius: 10px;
+      background: var(--ph-surface);
+      border: 1px dashed var(--ph-border);
+      font-size: 12.5px;
+      color: var(--ph-subtext);
+    }
+    .hint-note {
+      margin-top: 10px;
+      font-size: 11.5px;
+      color: var(--ph-faint);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ph-text);
+      color: var(--ph-bg);
+      padding: 7px 15px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="topbar">
+      <div class="title-wrap">
+        <span>✨ 人设控制台</span>
+        <span class="title-sub">Persona Hub</span>
+      </div>
+      <button id="refresh-btn" class="live-pill" type="button" title="点击立即刷新状态">
+        <span class="live-dot"></span>
+        <span id="sync-text">初始化中…</span>
+      </button>
+    </div>
+
+    <div class="layout">
+      <div class="col">
+        <section class="card" id="persona-card">
+          <div class="section-header">
+            <span class="section-title" id="persona-section-label">当前激活人设</span>
+            <span id="active-summary-pill" class="tag tag-none">检测中…</span>
+          </div>
+          <div id="conflict-banner" class="alert-banner hidden"></div>
+          <div id="persona-content"></div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <div class="section-header">
+            <span class="section-title">已安装人设图鉴（点击可预览形象）</span>
+            <span id="roster-count-pill" class="tag tag-none">0 个</span>
+          </div>
+          <div id="roster-container" class="roster-grid"></div>
+          <div class="hint-note">提示：启用或停用全局人设插件请在左侧「Plugins / Customizations」中切换。</div>
+        </section>
+
+        <section class="card">
+          <div class="section-header">
+            <span class="section-title">会话模型与调用统计</span>
+            <span id="model-badge" class="tag tag-preview">Gemini</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-box">
+              <div class="metric-label">最近会话步数 / 提问轮数</div>
+              <div class="metric-val" id="m-conv-steps">0 / 0 轮</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">今日总步数 / 生图调用</div>
+              <div class="metric-val" id="m-today-steps">0 步 / 0 图</div>
+            </div>
+          </div>
+          <div class="bar-wrap">
+            <div class="bar-top">
+              <span>对话上下文负载 (<span id="ctx-kb">0 KB</span>)</span>
+              <span id="ctx-pct">0%</span>
+            </div>
+            <div class="bar-track">
+              <div id="ctx-bar" class="bar-fill emerald" style="width: 0%"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">已复制到剪贴板</div>
+
+  <script>
+    (() => {
+      const PROTOCOL_VERSION = '2025-11-25';
+      const RPC_TIMEOUT_MS = 18000;
+
+      let nextRpcId = 1;
+      let trustedHostOrigin = null;
+      let hostCapabilities = {};
+      const pendingRpc = new Map();
+
+      let latestStatus = null;
+      let selectedPersonaId = null;
+      let selectedImageMode = 'realistic'; // 'realistic' | 'secondary'
+      const imageCache = new Map();        // key "plugin/file" -> dataUrl | null
+      const imageInFlight = new Map();     // key -> Promise<string|null>
+      let toastTimer = null;
+
+      const $ = (id) => document.getElementById(id);
+
+      function clearEl(node) {
+        while (node && node.firstChild) node.removeChild(node.firstChild);
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function showToast(msg) {
+        const node = $('toast');
+        if (!node) return;
+        node.textContent = String(msg || '');
+        node.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => node.classList.remove('show'), 2000);
+      }
+
+      function applyTheme(hostContext) {
+        if (!hostContext || typeof hostContext !== 'object') return;
+        if (hostContext.theme === 'dark' || hostContext.theme === 'light') {
+          document.documentElement.dataset.theme = hostContext.theme;
+        }
+        const vars = hostContext.styles && hostContext.styles.variables;
+        if (vars && typeof vars === 'object') {
+          for (const [k, v] of Object.entries(vars)) {
+            if (typeof k === 'string' && k.startsWith('--') && typeof v === 'string') {
+              document.documentElement.style.setProperty(k, v);
+            }
+          }
+        }
+      }
+
+      function sendRpc(method, params) {
+        return new Promise((resolve, reject) => {
+          const id = nextRpcId++;
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error('RPC timeout: ' + method));
+          }, RPC_TIMEOUT_MS);
+          pendingRpc.set(id, { resolve, reject, timer });
+          const targetOrigin = trustedHostOrigin && trustedHostOrigin !== 'null' ? trustedHostOrigin : '*';
+          window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, targetOrigin);
+        });
+      }
+
+      function sendNotification(method, params) {
+        const targetOrigin = trustedHostOrigin && trustedHostOrigin !== 'null' ? trustedHostOrigin : '*';
+        window.parent.postMessage({ jsonrpc: '2.0', method, params }, targetOrigin);
+      }
+
+      function supportsServerTools() {
+        return Boolean(hostCapabilities && hostCapabilities.serverTools);
+      }
+
+      async function callHubRpc(action, payload = {}) {
+        const res = await sendRpc('tools/call', {
+          name: 'persona_hub_app_rpc',
+          arguments: { action, payload },
+        });
+        if (!res || typeof res !== 'object') throw new Error('Empty RPC response');
+        if (res.isError) {
+          const msg =
+            (res.structuredContent && res.structuredContent.error) ||
+            (Array.isArray(res.content) && res.content[0] && res.content[0].text) ||
+            '操作失败';
+          throw new Error(msg);
+        }
+        if (res.structuredContent && typeof res.structuredContent === 'object') {
+          return res.structuredContent;
+        }
+        const text = Array.isArray(res.content) && res.content[0] && res.content[0].text;
+        return text ? JSON.parse(text) : {};
+      }
+
+      async function copyText(text) {
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {
+          // sandbox fallback below
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return Boolean(ok);
+        } catch {
+          return false;
+        }
+      }
+
+      function assetKey(asset) {
+        if (!asset || !asset.plugin || !asset.file) return '';
+        return `${asset.plugin}/${asset.file}`;
+      }
+
+      async function loadImageDataUrl(asset) {
+        const key = assetKey(asset);
+        if (!key) return null;
+        if (imageCache.has(key)) return imageCache.get(key);
+        if (imageInFlight.has(key)) return imageInFlight.get(key);
+        if (!supportsServerTools()) return null;
+
+        const promise = callHubRpc('get_image', { plugin: asset.plugin, file: asset.file })
+          .then((res) => {
+            const url = res && res.ok && typeof res.dataUrl === 'string' ? res.dataUrl : null;
+            imageCache.set(key, url);
+            return url;
+          })
+          .catch(() => {
+            imageCache.set(key, null);
+            return null;
+          })
+          .finally(() => {
+            imageInFlight.delete(key);
+          });
+
+        imageInFlight.set(key, promise);
+        return promise;
+      }
+
+      function bindLazyImg(imgEl, asset, onMissing) {
+        const key = assetKey(asset);
+        if (!key) {
+          if (onMissing) onMissing();
+          return;
+        }
+        imgEl.dataset.assetKey = key;
+        if (imageCache.has(key)) {
+          const cached = imageCache.get(key);
+          if (cached) imgEl.src = cached;
+          else if (onMissing) onMissing();
+          return;
+        }
+        loadImageDataUrl(asset).then((url) => {
+          if (!imgEl.isConnected || imgEl.dataset.assetKey !== key) return;
+          if (url) {
+            imgEl.src = url;
+            imgEl.classList.remove('hidden');
+          } else if (onMissing) {
+            onMissing();
+          }
+        });
+      }
+
+      function renderPersonaSection(personasData) {
+        const mode = personasData?.mode || 'none';
+        const activePersonas = Array.isArray(personasData?.activePersonas) ? personasData.activePersonas : [];
+        const allPersonas = Array.isArray(personasData?.allPersonas) ? personasData.allPersonas : [];
+
+        const summaryPill = $('active-summary-pill');
+        const conflictBanner = $('conflict-banner');
+        const contentEl = $('persona-content');
+        const sectionLabel = $('persona-section-label');
+
+        if (mode === 'conflict') {
+          conflictBanner.classList.remove('hidden');
+          conflictBanner.textContent =
+            `⚠️ 当前同时开启了 ${activePersonas.length} 个人设插件（${activePersonas.map((p) => p.displayName).join('、')}），建议在 Customizations 中仅保留一个以避免风格冲突。`;
+        } else {
+          conflictBanner.classList.add('hidden');
+        }
+
+        const defaultActive = activePersonas[0] || null;
+        const target = selectedPersonaId
+          ? allPersonas.find((p) => p.id === selectedPersonaId) || defaultActive
+          : defaultActive;
+
+        if (mode === 'none') {
+          summaryPill.className = 'tag tag-none';
+          summaryPill.textContent = '未激活人设 · 标准模式';
+        } else if (mode === 'single') {
+          summaryPill.className = 'tag tag-active';
+          summaryPill.textContent = `当前启用：${String(defaultActive.displayName || defaultActive.id).split(' ')[0]}`;
+        } else {
+          summaryPill.className = 'tag tag-amber';
+          summaryPill.textContent = `${activePersonas.length} 个人设同时启用`;
+        }
+
+        clearEl(contentEl);
+
+        if (!target) {
+          sectionLabel.textContent = '当前运行状态';
+          const box = el('div', 'fallback-box');
+          const icon = el('div', '', '🌟');
+          icon.style.fontSize = '24px';
+          icon.style.lineHeight = '1';
+          const body = el('div');
+          const h = el('div', '', '当前未激活任何专属人设插件（默认助手模式）');
+          h.style.fontWeight = '700';
+          h.style.color = 'var(--ph-text)';
+          h.style.marginBottom = '4px';
+          const p = el(
+            'div',
+            '',
+            '目前以 Antigravity 标准助手身份运行中。点击右侧「已安装人设图鉴」可预览形象，或在 Plugins / Customizations 中启用她们。',
+          );
+          body.append(h, p);
+          box.append(icon, body);
+          contentEl.appendChild(box);
+          return;
+        }
+
+        sectionLabel.textContent = target.enabled ? '当前激活人设' : '人设图鉴预览（当前未启用）';
+
+        const hasSecondary = Boolean(target.secondaryAsset);
+        const showSecondary = hasSecondary && selectedImageMode === 'secondary';
+        const portraitAsset = showSecondary
+          ? target.secondaryAsset
+          : (target.realisticAsset || target.logoAsset);
+        const activeBadge = showSecondary && target.secondaryBadge ? target.secondaryBadge : target.badge;
+
+        const header = el('div', 'persona-header');
+        if (target.logoAsset) {
+          const avatar = el('img', 'avatar-ring');
+          avatar.alt = target.displayName || target.id;
+          bindLazyImg(avatar, target.logoAsset);
+          header.appendChild(avatar);
+        } else {
+          header.appendChild(el('div', 'avatar-placeholder', '✨'));
+        }
+
+        const titleArea = el('div', 'persona-title-area');
+        const nameRow = el('div', 'persona-name-row');
+        nameRow.append(
+          el('h2', 'persona-name', target.displayName || target.id),
+          el('span', `tag ${target.enabled ? 'tag-active' : 'tag-preview'}`, target.enabled ? '● 正在使用' : '○ 预览中 (未启用)'),
+        );
+        titleArea.appendChild(nameRow);
+        if (activeBadge && activeBadge.text) {
+          const tone = activeBadge.tone || 'indigo';
+          titleArea.appendChild(el('div', `status-badge ${tone}`, activeBadge.text));
+        }
+        header.appendChild(titleArea);
+        contentEl.appendChild(header);
+
+        if (target.description) {
+          contentEl.appendChild(el('div', 'persona-desc', target.description));
+        }
+
+        if (hasSecondary) {
+          const sw = el('div', 'view-switcher');
+          const btnReal = el(
+            'button',
+            `view-btn ${!showSecondary ? 'active' : ''}`,
+            `📸 ${target.realisticLabel || '写实形象 (默认)'}`,
+          );
+          btnReal.type = 'button';
+          btnReal.addEventListener('click', () => {
+            selectedImageMode = 'realistic';
+            renderPersonaSection(personasData);
+          });
+
+          const btnSec = el(
+            'button',
+            `view-btn ${showSecondary ? 'active' : ''}`,
+            `🎨 ${target.secondaryLabel || '二次元形象'}`,
+          );
+          btnSec.type = 'button';
+          btnSec.addEventListener('click', () => {
+            selectedImageMode = 'secondary';
+            renderPersonaSection(personasData);
+          });
+          sw.append(btnReal, btnSec);
+          contentEl.appendChild(sw);
+        }
+
+        if (portraitAsset) {
+          const wrap = el('div', 'portrait-wrap');
+          const key = assetKey(portraitAsset);
+          const loading = el('div', 'portrait-loading', '正在加载参考图…');
+          const img = el('img', 'portrait-img hidden');
+          img.alt = target.displayName || target.id;
+          img.addEventListener('load', () => {
+            loading.classList.add('hidden');
+            img.classList.remove('hidden');
+          });
+          wrap.append(loading, img);
+          if (imageCache.has(key) && imageCache.get(key)) {
+            loading.classList.add('hidden');
+            img.src = imageCache.get(key);
+            img.classList.remove('hidden');
+          } else {
+            bindLazyImg(img, portraitAsset, () => {
+              loading.textContent = '参考图暂不可用';
+            });
+          }
+          contentEl.appendChild(wrap);
+        }
+
+        const prompts = Array.isArray(target.suggestedPrompts) ? target.suggestedPrompts : [];
+        if (prompts.length > 0) {
+          const list = el('div', 'prompts-list');
+          for (const promptText of prompts) {
+            const btn = el('button', 'prompt-btn', `💬 “${promptText}”`);
+            btn.type = 'button';
+            btn.title = '点击复制唤醒词';
+            btn.addEventListener('click', async () => {
+              const ok = await copyText(promptText);
+              showToast(ok ? '已复制唤醒词到剪贴板 ✨' : '当前视图限制剪贴板，请手动复制');
+            });
+            list.appendChild(btn);
+          }
+          contentEl.appendChild(list);
+        }
+      }
+
+      function renderRoster(personasData) {
+        const container = $('roster-container');
+        const countPill = $('roster-count-pill');
+        clearEl(container);
+
+        const allPersonas = Array.isArray(personasData?.allPersonas) ? personasData.allPersonas : [];
+        const activePersonas = Array.isArray(personasData?.activePersonas) ? personasData.activePersonas : [];
+        if (countPill) countPill.textContent = `${allPersonas.length} 个`;
+
+        if (allPersonas.length === 0) {
+          const empty = el('div', 'fallback-box', '暂未检测到已安装的 *-persona 插件');
+          empty.style.gridColumn = '1 / -1';
+          container.appendChild(empty);
+          return;
+        }
+
+        const currentTargetId = selectedPersonaId || (activePersonas[0]?.id ?? null);
+
+        for (const p of allPersonas) {
+          const shortName = String(p.displayName || p.id).split(' ')[0];
+          const item = el('div', `roster-item ${p.id === currentTargetId ? 'selected' : ''}`);
+          if (p.logoAsset) {
+            const av = el('img', 'roster-avatar');
+            av.alt = shortName;
+            bindLazyImg(av, p.logoAsset);
+            item.appendChild(av);
+          } else {
+            item.appendChild(el('div', 'roster-avatar'));
+          }
+          item.append(
+            el('div', 'roster-name', shortName),
+            el('div', `roster-state ${p.enabled ? 'on' : ''}`, p.enabled ? '● 已激活' : '未激活'),
+          );
+          item.addEventListener('click', () => {
+            selectedPersonaId = selectedPersonaId === p.id ? null : p.id;
+            renderPersonaSection(personasData);
+            renderRoster(personasData);
+          });
+          container.appendChild(item);
+        }
+      }
+
+      function renderUsage(usage) {
+        const u = usage || {};
+        let modelName = u.currentModel || 'Gemini (默认)';
+        if (/comment on this change/i.test(modelName)) {
+          modelName = 'Gemini';
+        }
+        $('model-badge').textContent = `当前模型：${modelName}`;
+        $('m-conv-steps').textContent = `${u.convSteps || 0} 步 / ${u.convUserTurns || 0} 轮`;
+        $('m-today-steps').textContent = `${u.todaySteps || 0} 步 / ${u.todayImages || 0} 图`;
+        $('ctx-kb').textContent = `${u.convContextKB || 0} KB`;
+        const pct = u.contextLoadPct || 0;
+        $('ctx-pct').textContent = `${pct}%`;
+        const bar = $('ctx-bar');
+        bar.style.width = `${pct}%`;
+        bar.className = 'bar-fill ' + (pct >= 85 ? 'rose' : pct >= 60 ? 'amber' : 'emerald');
+      }
+
+      function applyStatusPayload(data) {
+        if (!data || typeof data !== 'object') return;
+        latestStatus = data;
+        if (data.personas) {
+          renderPersonaSection(data.personas);
+          renderRoster(data.personas);
+        }
+        if (data.usage) {
+          renderUsage(data.usage);
+        }
+      }
+
+      async function refreshStatus() {
+        const syncText = $('sync-text');
+        if (!supportsServerTools()) {
+          if (syncText) syncText.textContent = '静态预览';
+          return;
+        }
+        if (syncText) syncText.textContent = '同步中…';
+        try {
+          const data = await callHubRpc('get_status', {});
+          applyStatusPayload(data);
+          if (syncText) syncText.textContent = '实时同步中';
+        } catch {
+          if (syncText) syncText.textContent = '重试中…';
+        }
+      }
+
+      window.addEventListener('message', (event) => {
+        if (event.source !== window.parent) return;
+        if (trustedHostOrigin && trustedHostOrigin !== 'null' && event.origin !== trustedHostOrigin) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+        if (Object.prototype.hasOwnProperty.call(msg, 'id') && !msg.method) {
+          const waiter = pendingRpc.get(msg.id);
+          if (!waiter) return;
+          pendingRpc.delete(msg.id);
+          clearTimeout(waiter.timer);
+          if (!trustedHostOrigin && typeof event.origin === 'string') {
+            trustedHostOrigin = event.origin;
+          }
+          if (msg.error) {
+            waiter.reject(new Error(msg.error.message || 'RPC error'));
+          } else {
+            waiter.resolve(msg.result);
+          }
+          return;
+        }
+
+        if (msg.method === 'ping' && Object.prototype.hasOwnProperty.call(msg, 'id')) {
+          const targetOrigin = trustedHostOrigin && trustedHostOrigin !== 'null' ? trustedHostOrigin : '*';
+          window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, targetOrigin);
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/host-context-changed') {
+          applyTheme(msg.params);
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/tool-result') {
+          const sc = msg.params && msg.params.structuredContent;
+          if (sc && sc.personas) {
+            applyStatusPayload(sc);
+            const syncText = $('sync-text');
+            if (syncText) syncText.textContent = '实时同步中';
+          }
+        }
+      });
+
+      $('refresh-btn').addEventListener('click', () => {
+        refreshStatus();
+      });
+
+      async function boot() {
+        try {
+          const initRes = await sendRpc('ui/initialize', {
+            protocolVersion: PROTOCOL_VERSION,
+            appInfo: { name: 'persona-hub', version: '1.2.0' },
+            appCapabilities: {},
+          });
+          if (initRes && typeof initRes === 'object') {
+            hostCapabilities =
+              initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object'
+                ? initRes.hostCapabilities
+                : {};
+            applyTheme(initRes.hostContext);
+          }
+          sendNotification('ui/notifications/initialized', {});
+          await refreshStatus();
+          setInterval(() => {
+            if (!document.hidden && supportsServerTools()) {
+              refreshStatus();
+            }
+          }, 6000);
+        } catch (err) {
+          const syncText = $('sync-text');
+          if (syncText) syncText.textContent = '连接失败';
+          showToast('初始化失败：' + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
