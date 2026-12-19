@@ -7,8 +7,8 @@
 [![Platform](https://img.shields.io/badge/Platform-Google%20Antigravity-6366F1?style=flat-square)](#)
 [![Personas](https://img.shields.io/badge/Personas-Hajimi%20%7C%20XiaoKe-EC4899?style=flat-square)](#)
 [![Sidecar UI](https://img.shields.io/badge/Sidecar-Persona%20Hub-10B981?style=flat-square)](#)
-[![MCP App](https://img.shields.io/badge/MCP%20App-Environment%20Context%20%7C%20Persona%20Memory-0EA5E9?style=flat-square)](#)
-[![Skill](https://img.shields.io/badge/Bundled%20Skills-persona--assistant%20%7C%20env-F59E0B?style=flat-square)](#-人设管理-skill)
+[![MCP App](https://img.shields.io/badge/MCP%20App-Environment%20Context%20%7C%20Persona%20Memory%20%7C%20Hajimi%20Memory-0EA5E9?style=flat-square)](#)
+[![Skill](https://img.shields.io/badge/Bundled%20Skills-persona--assistant%20%7C%20env%20%7C%20hajimi--memory-F59E0B?style=flat-square)](#-人设管理-skill)
 
 </div>
 
@@ -22,7 +22,8 @@
 | [`person/hajimi-persona/`](./person/hajimi-persona) | **哈基米 · 猫娘拍档** (`hajimi-persona`) | 人设规则 | 开启 | 聪明、敏锐、富有创造力的 Gemini 星空银发猫耳工作拍档，内置写实星空猫耳形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
 | [`person/xiaoke-persona/`](./person/xiaoke-persona) | **小克 · 大小姐拍档** (`xiaoke-persona`) | 人设规则 | 关闭 (`disabled: true`) | 端庄优雅、有代码审美洁癖、微傲娇又护短的 Claude 名门大小姐拍档，内置午后书房写实形象与 `ai-girls` 二次元成年版双 JPG 参考图。 |
 | [`environment-context/`](./environment-context) | **环境上下文** (`environment-context`) | Hooks + MCP App + Skill | 开启 | 保持提示前缀稳定的现实环境注入插件（时间、星期、三级容错天气、本机电源与设备信息）：默认**智能节流**按变化尾部追加完整替代快照，附带侧边栏 + 全局 MCP App 图形设置面板与 `/env` 技能，并支持独立 Custom Agent 按路径挂载。 |
-| [`persona-memory/`](./persona-memory) | **分角色本地记忆与控制台** (`persona-memory` v2.0) | MCP Server + Hooks + MCP App | 按需安装（仅需 Python 3.12+） | **零外部上游依赖**的自研原生 SQLite + FTS5（中文 2-gram + ASCII 倒排索引）与可选本地 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`，0 显存、架构级 0 外网）分角色物理隔离长期记忆引擎：提供 5 工具记忆 MCP、缓存友好 `SessionStart` + `/compact` 恢复 Hook、交互式星图与冲突体检、v1→v2 无损迁移器，以及直接挂在左侧导航栏的原生 MCP App 记忆控制台（数据 RPC 全标 `visibility:["app"]` 对模型隐身）。 |
+| [`persona-memory/`](./persona-memory) | **分角色本地记忆与控制台** (`persona-memory` v2.2) | MCP Server + Hooks + MCP App | 按需安装（仅需 Python 3.12+） | **零外部上游依赖**的自研原生 SQLite + FTS5（中文 2-gram + ASCII 倒排索引）与可选本地 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`，0 显存）分角色物理隔离长期记忆引擎：提供低延迟只读 IPC 主动线索召回、可选自动整理候选审校、缓存友好 `SessionStart` + `/compact` 恢复 Hook、交互式星图与冲突体检，以及直接挂在左侧导航栏的原生 MCP App 记忆控制台（数据 RPC 全标 `visibility:["app"]` 对模型隐身）。 |
+| [`hajimi-memory/`](./hajimi-memory) | **哈基米记忆屋** (`hajimi-memory` v1.0) | MCP Server + Hooks + MCP App + Skill | 按需安装（复用 `persona-memory` 内核） | 哈基米主智能体专属的本地主权长期记忆插件与「哈基米记忆屋」MCP App 面板：**永久关闭技术降权**、**全链路严禁私密区**、物理隔离于 `${PLUGIN_DATA}` 且自动打通 Antigravity 桌面端与 `agy` CLI 共享同一份主库；支持工程记忆溯源与验证新鲜度（`project` / `file_refs` / `git_commit` / `verification_status`）、实时只读召回模拟器、概念星图、上下文胶囊托盘、两阶段不可回退硬删（Tombstone）与 WAL 在线备份恢复。 |
 
 ---
 
@@ -202,9 +203,10 @@ foreach ($kv in $plugins.GetEnumerator()) {
 - **云端 Antigravity**：将对应目录保存为自定义 Skill（连同 `assets/` 一起上传/保存），在新会话中说明“切到哈基米人设”或“切到小克人设”即可激活。
 - **其他支持 Agent Skills 的宿主**：将 `skills/hajimi-persona` 或 `skills/xiaoke-persona` 整体复制到宿主对应的 skills 目录（如 `.agents/skills/` 或用户级 skills 目录）即可。
 
-### 4. 分角色本地长期记忆与侧边栏控制台（`persona-memory/` v2.0）
+### 4. 分角色本地长期记忆与「哈基米记忆屋」（`persona-memory/` v2.2 & `hajimi-memory/` v1.0）
 
-`persona-memory` v2.0 为自研零上游依赖原生 SQLite FTS5 + 可选本地 CPU ONNX 引擎（仅需 Python 3.12+ / 3.14 虚拟环境，无需克隆任何外部仓库），因依赖 Python 环境未纳入上方纯 JS 插件的批量复制脚本；如需使用，请按 [`persona-memory/README.md`](./persona-memory/README.md) 中的说明单独安装到 `~/.gemini/config/plugins/persona-memory/`，并参考 [`persona-memory/examples/`](./persona-memory/examples) 挂载到你的独立 Custom Agent。
+- [`persona-memory/`](./persona-memory)（v2.2）为自研零上游依赖原生 SQLite FTS5 + 可选本地 CPU ONNX 引擎（仅需 Python 3.12+ / 3.14 虚拟环境，无需克隆任何外部仓库），支持分角色物理隔离存储、只读 IPC 主动线索召回、可选自动整理候选与侧边栏 MCP App 控制台；按 [`persona-memory/README.md`](./persona-memory/README.md) 安装到 `~/.gemini/config/plugins/persona-memory/` 即可使用。
+- [`hajimi-memory/`](./hajimi-memory)（v1.0）面向 Antigravity 主对话中的哈基米搭档，复用同级 `persona-memory` 内核，永久关闭技术降权、全链路禁止私密区、物理隔离于 `${PLUGIN_DATA}` 并自动在桌面端与 `agy` CLI 间共享主库，附带「哈基米记忆屋」可视化 MCP App 面板与运维 Skill；按 [`hajimi-memory/README.md`](./hajimi-memory/README.md) 复制到 `~/.gemini/config/plugins/hajimi-memory/` 即可开箱即用。
 
 ---
 

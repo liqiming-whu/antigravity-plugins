@@ -75,6 +75,15 @@ class LocalOnnxEmbedder:
     def is_loaded(self) -> bool:
         return self._session is not None
 
+    @property
+    def model_fingerprint(self) -> str:
+        """Fast stat-based fingerprint of the ONNX weights file for vector-cache validation."""
+        try:
+            st = self.onnx_path.stat()
+            return f"{self.provider}:{self.model_filename}:{st.st_size}:{int(st.st_mtime_ns)}"
+        except OSError:
+            return f"{self.provider}:{self.model_filename}:missing"
+
     def unload(self) -> None:
         with self._lock:
             self._session = None
@@ -230,6 +239,55 @@ class LocalOnnxEmbedder:
                 vecs = self._run_qwen3(prepped)
             else:
                 vecs = self._run_bge(prepped)
+
+        if self.dimensions is not None:
+            if vecs.shape[1] < self.dimensions:
+                raise LocalEmbedderError(
+                    f"Model output dim {vecs.shape[1]} < configured dimensions {self.dimensions}"
+                )
+            if vecs.shape[1] > self.dimensions:
+                vecs = vecs[:, : self.dimensions]
+
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        normed = vecs / np.clip(norms, 1e-12, None)
+        return normed.tolist()
+
+    def try_embed(
+        self,
+        texts: list[str],
+        *,
+        is_query: bool = False,
+        timeout_s: float = 0.06,
+        allow_cold_load: bool = False,
+    ) -> list[list[float]] | None:
+        """Best-effort bounded-wait embedding for latency-budgeted paths (`peek_related`).
+
+        Returns `None` immediately when:
+          - the ONNX session is not yet loaded and `allow_cold_load` is False (avoids 2-3s cold load in hooks);
+          - the inference lock cannot be acquired within `timeout_s` (e.g. concurrent batch reindex).
+        """
+        if not texts:
+            return []
+        if not allow_cold_load and self._session is None:
+            return None
+        if allow_cold_load and self._session is None:
+            self._ensure_loaded()
+
+        acquired = self._lock.acquire(timeout=max(0.005, float(timeout_s)))
+        if not acquired:
+            return None
+        try:
+            if self._session is None:
+                return None
+            import numpy as np
+
+            prepped = self._prep_texts(texts, is_query=is_query)
+            if self.provider == "qwen3":
+                vecs = self._run_qwen3(prepped)
+            else:
+                vecs = self._run_bge(prepped)
+        finally:
+            self._lock.release()
 
         if self.dimensions is not None:
             if vecs.shape[1] < self.dimensions:

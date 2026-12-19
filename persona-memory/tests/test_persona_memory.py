@@ -149,11 +149,11 @@ class PersonaMemoryTestSuite(unittest.TestCase):
         bridge.ensure_initialized()
         sid = "antigravity:semantic_eval:sess1"
 
-        m_pain = bridge.memory_remember(
+        m_warm = bridge.memory_remember(
             sid,
-            name="痛经与暖水袋约定",
-            content="每次经期小肚子凉的时候，喜欢喝热红糖水、裹着毛毯被揉揉肚子。",
-            when_to_read="当对方提到小肚子凉、痛经、经期不舒服、想喝热饮或需要照顾陪伴时打开",
+            name="雨天畏寒与暖水袋约定",
+            content="每次降温下雨手脚冰凉的时候，喜欢喝热红枣姜茶、裹着毛毯抱热水袋歇一会儿。",
+            when_to_read="当对方提到降温畏寒、手脚发凉、想喝热饮或需要照顾陪伴时打开",
             kind="relationship",
             world="daily",
             importance="high",
@@ -281,11 +281,11 @@ class PersonaMemoryTestSuite(unittest.TestCase):
 
         # Session exclude_seen + fallback (tested in a fresh conversation `sid2`)
         sid2 = "antigravity:semantic_eval:sess2"
-        bridge.memory_read(sid2, ids_or_names=[m_pain["id"]])
+        bridge.memory_read(sid2, ids_or_names=[m_warm["id"]])
         res_unseen = bridge.memory_search(
-            sid2, query="小肚子不太舒服", mode="semantic", limit=2, exclude_seen=True
+            sid2, query="降温手脚发凉想喝热饮", mode="semantic", limit=2, exclude_seen=True
         )
-        self.assertNotEqual(res_unseen["results"][0]["id"], m_pain["id"])
+        self.assertNotEqual(res_unseen["results"][0]["id"], m_warm["id"])
         self.assertFalse(res_unseen["dedup_fallback_used"])
 
         # Mark all seen in sid2 -> fallback activates so search never returns empty
@@ -302,7 +302,7 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             ],
         )
         res_fb = bridge.memory_search(
-            sid2, query="小肚子不太舒服", mode="semantic", limit=2, exclude_seen=True
+            sid2, query="降温手脚发凉想喝热饮", mode="semantic", limit=2, exclude_seen=True
         )
         self.assertTrue(res_fb["dedup_fallback_used"])
         self.assertGreater(len(res_fb["results"]), 0)
@@ -530,9 +530,6 @@ class PersonaMemoryTestSuite(unittest.TestCase):
         env["PERSONA_MEMORY_HOME"] = str(self.home)
         env["PERSONA_MEMORY_MODEL_DIR"] = str(self.models_root)
         env["PYTHONUTF8"] = "1"
-        env["PYTHONPATH"] = os.pathsep.join(
-            p for p in [os.environ.get("PYTHONPATH", ""), *sys.path] if p
-        )
         # Inject other-host env vars to verify they are ignored!
         env["CLAUDE_CODE_SESSION_ID"] = "wrong-claude-session"
         env["CODEX_THREAD_ID"] = "wrong-codex-thread"
@@ -600,7 +597,15 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             tool_names = {t["name"] for t in tools}
             self.assertEqual(
                 tool_names,
-                {"memory_boot", "memory_search", "memory_read", "memory_remember", "memory_revise"},
+                {
+                    "memory_boot",
+                    "memory_search",
+                    "memory_read",
+                    "memory_remember",
+                    "memory_revise",
+                    "memory_candidates_list",
+                    "memory_candidate_decide",
+                },
             )
             # Confirm NO tool exposes db_path/persona_id, NO anyOf, and NO empty enum entries (Gemini 400 rule)
             tools_by_name = {t["name"]: t for t in tools}
@@ -610,9 +615,11 @@ class PersonaMemoryTestSuite(unittest.TestCase):
                 self.assertNotIn("db_path", props)
                 self.assertNotIn("persona_id", props)
                 self.assertNotIn("profile", props)
+                self.assertNotIn("profile_id", props)
                 self.assertNotIn("anyOf", json.dumps(schema), f"Tool {t['name']} emitted anyOf: {schema}")
                 for pname, pspec in props.items():
                     if "enum" in pspec:
+                        self.assertTrue(pspec["enum"])
                         self.assertTrue(
                             all(isinstance(v, str) and v != "" for v in pspec["enum"]),
                             f"Tool {t['name']}.{pname} has empty enum entry: {pspec['enum']}",
@@ -691,6 +698,21 @@ class PersonaMemoryTestSuite(unittest.TestCase):
             err_data = json.loads(err_resp["result"]["content"][0]["text"])
             self.assertFalse(err_data["ok"])
             self.assertIn("Revision conflict", err_data["error"]["message"])
+
+            # Validate the actual stdio boundary, including the SDK error flag and no rejected-value echo.
+            sentinel = "ProbeKeyNoEcho_4281"
+            for req_id, tool, args in (
+                (5, "memory_candidates_list", {"limit": True}),
+                (6, "memory_candidate_decide", {"candidate_id": "cand_1", "decision": sentinel}),
+                (7, "memory_candidate_decide", {"candidate_id": "cand_1", "decision": "approve", "db_path": sentinel}),
+            ):
+                send({"jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                      "params": {"name": tool, "arguments": args}})
+                rejected = recv()["result"]
+                self.assertIs(rejected.get("isError"), True)
+                self.assertNotIn(sentinel, json.dumps(rejected))
+                self.assertFalse(json.loads(rejected["content"][0]["text"])["ok"])
+            self.assertNotIn(sentinel, "".join(stderr_lines))
         finally:
             try:
                 proc.stdin.close()
@@ -1234,6 +1256,79 @@ class PersonaMemoryTestSuite(unittest.TestCase):
         self.assertNotEqual(bk1["backup_path"], bk2["backup_path"])
         self.assertTrue(Path(bk1["backup_path"]).is_file())
         self.assertTrue(Path(bk2["backup_path"]).is_file())
+
+    def test_mcp_boot_and_search_compact_payload(self) -> None:
+        import asyncio
+        from persona_memory.mcp_server import build_mcp_server
+
+        prof = self._make_profile("compact_wire_p", mode="offline")
+        bridge = PersonaMemoryBridge(prof)
+        bridge.ensure_initialized()
+        sid = "antigravity:compact_wire_p:s1"
+        boot_ids = []
+        for idx in range(6):
+            m = bridge.memory_remember(
+                sid,
+                name=f"核心锚点_{idx + 1}",
+                content=f"这是第 {idx + 1} 条较长的核心锚点正文，" + "保留完整有效信息与关系细节。" * 10,
+                when_to_read=f"开场读取核心锚点 {idx + 1}",
+                kind="relationship" if idx % 2 == 0 else "preference",
+                world="daily",
+                boot=True,
+                confidence="inferred" if idx == 1 else "confirmed",
+                valid_until="2027-06-01" if idx == 2 else None,
+                force=True,
+            )
+            boot_ids.append(m["id"])
+        extra = bridge.memory_remember(
+            sid,
+            name="普通日常记忆",
+            content="下周去书店逛逛。",
+            when_to_read="聊到书店安排时",
+            kind="episode",
+            world="daily",
+            force=True,
+        )
+
+        mcp = build_mcp_server(bridge)
+        res = asyncio.run(mcp.call_tool("memory_boot", {}))
+        self.assertFalse(res.is_error)
+        raw_text = res.content[0].text
+        # Compact JSON without pretty indentation and well under tool truncation ceiling
+        self.assertNotIn("\n  ", raw_text)
+        self.assertLess(len(raw_text.encode("utf-8")), 8000)
+
+        payload = json.loads(raw_text)
+        self.assertEqual(len(payload["boot_nodes"]), 6)
+        n0 = payload["boot_nodes"][0]
+        self.assertNotIn("when_to_read", n0)
+        self.assertNotIn("aliases", n0)
+        self.assertNotIn("related", n0)
+        for noisy in ("cue_text", "host", "visibility", "valid_from", "valid_until", "supersedes_id", "archived", "status", "confidence", "auto_recall"):
+            self.assertNotIn(noisy, n0["meta"])
+        # Non-default confidence and valid_until must be preserved!
+        self.assertEqual(payload["boot_nodes"][1]["meta"]["confidence"], "inferred")
+        self.assertEqual(payload["boot_nodes"][2]["meta"]["valid_until"], "2027-06-01")
+        # recent_memories must deduplicate already-loaded boot nodes and trim last_at to YYYY-MM-DD
+        recent_ids = [r["id"] for r in payload["recent_memories"]]
+        self.assertIn(extra["id"], recent_ids)
+        for bid in boot_ids:
+            self.assertNotIn(bid, recent_ids)
+        self.assertEqual(len(payload["recent_memories"][0]["last_at"]), 10)
+        self.assertNotIn("when_to_read", payload["recent_memories"][0])
+        self.assertLess(len(payload["protocol_hint"].encode("utf-8")), 1000)
+
+        # Search output also drops null/default metadata bloat while keeping content intact
+        srch_res = asyncio.run(mcp.call_tool("memory_search", {"query": "书店"}))
+        self.assertFalse(srch_res.is_error)
+        srch_text = srch_res.content[0].text
+        self.assertNotIn("\n  ", srch_text)
+        srch_payload = json.loads(srch_text)
+        hit = srch_payload["results"][0]
+        self.assertEqual(hit["id"], extra["id"])
+        self.assertNotIn("cue_text", hit["meta"])
+        self.assertNotIn("preview_lines", hit)
+        self.assertNotIn("already_seen_in_session", hit)
 
 
 if __name__ == "__main__":

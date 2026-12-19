@@ -5,7 +5,8 @@ Security & isolation invariants:
   - Host-header allowlist blocks DNS rebinding.
   - Per-launch random session token + HttpOnly SameSite=Strict cookie + X-Console-Token CSRF header
     + same-origin check on all mutating requests.
-  - Strict CSP (`default-src 'self'`), zero external CDN requests, zero outbound HTTP.
+  - Strict CSP (`default-src 'self'`), zero external CDN requests; offline by default
+    (outbound HTTP occurs ONLY when the user explicitly configures and enables `external_api` auto-digest).
   - Per-profile API routes (`/ai/{profile_id}/api/...`) resolved strictly against local `profiles.json`
     with isolated SQLite DBs and per-profile RLock; shares read-only stateless CPU ONNX embedder.
 """
@@ -17,20 +18,37 @@ import secrets
 import threading
 import webbrowser
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from .bridge import PersonaMemoryBridge
 from .config import (
     default_memory_home,
     default_models_root,
+    get_proactive_status,
     load_profiles_registry,
+    reset_shadow_stats,
     resolve_profile,
+    save_digest_settings_atomic,
+    save_proactive_config,
     validate_profile_id,
+)
+from .digest import (
+    approve_digest_candidate,
+    build_subagent_copy_command,
+    dismiss_digest_candidate,
+    get_digest_badge_counts,
+    get_digest_status,
+    normalize_custom_prompt,
+    redact_digest_payload_for_profile,
+    redact_secrets,
+    run_digest_external,
+    test_external_llm_connection,
 )
 from .embedder import LocalOnnxEmbedder
 from .native_store import MAX_CUE_LEN, OfflinePolicyError
@@ -65,6 +83,11 @@ class CreateMemoryBody(BaseModel):
     tags: list[str] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
     boot: bool = False
+    status: str = "active"
+    valid_until: str | None = None
+    supersedes_id: int | None = None
+    auto_recall: bool | None = None
+    recall_hint: str = ""
     force: bool = False
 
 
@@ -86,6 +109,13 @@ class ReviseMemoryBody(BaseModel):
     occurred_at: str | None = None
     boot: bool | None = None
     archived: bool | None = None
+    status: str | None = None
+    valid_until: str | None = None
+    clear_valid_until: bool = False
+    supersedes_id: int | None = None
+    auto_recall: bool | None = None
+    recall_hint: str | None = None
+    confirm_now: bool = False
 
 
 class ReviewActionBody(BaseModel):
@@ -99,6 +129,60 @@ class PurgeMemoryBody(BaseModel):
 
 class RestoreBackupBody(BaseModel):
     filename: str = Field(..., min_length=1, max_length=140)
+
+
+class DigestConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str | None = None
+    trigger_every_turns: StrictInt | None = None
+    min_new_chars: StrictInt | None = None
+    auto_apply: StrictBool | None = None
+    direct_write_auto_approve: StrictBool | None = None
+    persona_can_review_candidates: StrictBool = True
+    max_ops_per_run: StrictInt | None = None
+    api_base_url: str | None = None
+    api_model: str | None = None
+    api_timeout_sec: StrictInt | None = None
+    subagent_model: str | None = None
+    custom_prompt: str | None = None
+    reset_custom_prompt: StrictBool = False
+    api_key: str | None = None
+    clear_api_key: StrictBool = False
+
+
+class DigestTestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    api_base_url: str | None = None
+    api_model: str | None = None
+    api_key: str | None = None
+    anonymous: StrictBool = False
+
+
+class DigestRunBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str | None = None
+    executor: Literal["external_api", "subagent"] = "external_api"
+    allow_when_off: StrictBool = False
+
+
+class DigestCandidateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(..., min_length=1, max_length=80)
+
+
+class ProactiveConfigBody(BaseModel):
+    mode: str | None = None
+    min_score: float | None = None
+    min_semantic: float | None = None
+    max_cards: int | None = None
+    budget_ms: int | None = None
+    hard_timeout_ms: int | None = None
+    allow_private: bool | None = None
+    default_world: str | None = None
 
 
 def _extract_host_and_port(host_header: str) -> tuple[str, int | None]:
@@ -149,16 +233,24 @@ def _is_origin_allowed(origin: str, host_header: str, allowed_hosts: set[str]) -
     return True
 
 
-def _map_exception(exc: Exception) -> HTTPException:
+def _map_exception(exc: Exception, *, profile: Any = None) -> HTTPException:
+    def _clean(msg: str) -> str:
+        if profile is not None:
+            try:
+                return str(redact_digest_payload_for_profile(profile, msg))
+            except Exception:
+                pass
+        return redact_secrets(msg, max_chars=400)
+
     if isinstance(exc, (KeyError, FileNotFoundError)):
-        return HTTPException(status_code=404, detail=str(exc))
+        return HTTPException(status_code=404, detail=_clean(str(exc)))
     if isinstance(exc, OfflinePolicyError):
-        return HTTPException(status_code=400, detail=str(exc))
+        return HTTPException(status_code=400, detail=_clean(str(exc)))
     if isinstance(exc, ValueError):
-        msg = str(exc)
+        msg = _clean(str(exc))
         status = 409 if "conflict" in msg.lower() else 400
         return HTTPException(status_code=status, detail=msg)
-    return HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
+    return HTTPException(status_code=500, detail=_clean(f"{type(exc).__name__}: {exc}"))
 
 
 class _ConsoleState:
@@ -297,6 +389,79 @@ def create_console_app(
             return True
         return False
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        # Strip raw `input` payloads & redact configured + transient request `api_key` secrets from loc/msg
+        # so HTTP 422 NEVER echoes saved or unsaved API keys or secret CIDs!
+        prof_422 = None
+        path_parts = [p for p in request.url.path.split("/") if p]
+        if len(path_parts) >= 2 and path_parts[0] == "ai":
+            try:
+                prof_422 = state.get_bridge(path_parts[1]).profile
+            except Exception:
+                prof_422 = None
+        transient_keys: list[str] = []
+        raw_errs = exc.errors()
+        # 1) Pull transient `api_key` from already-parsed Pydantic error inputs (works at ANY body size!)
+        for err in raw_errs:
+            if isinstance(err, dict) and isinstance(err.get("input"), dict):
+                ak_in = err["input"].get("api_key")
+                if isinstance(ak_in, str) and ak_in.strip() and ak_in.strip() not in transient_keys:
+                    transient_keys.append(ak_in.strip())
+        # 2) Also scan raw request body (JSON up to 4 MiB + regex fallback for arbitrarily large/malformed bodies)
+        try:
+            import json as _json_422
+            import re as _re_422
+
+            raw_body = await request.body()
+            if raw_body:
+                if len(raw_body) <= 4 * 1024 * 1024:
+                    try:
+                        parsed_body = _json_422.loads(raw_body.decode("utf-8", errors="ignore"))
+                        if isinstance(parsed_body, dict):
+                            raw_ak = parsed_body.get("api_key")
+                            if isinstance(raw_ak, str) and raw_ak.strip() and raw_ak.strip() not in transient_keys:
+                                transient_keys.append(raw_ak.strip())
+                    except Exception:
+                        pass
+                body_txt = raw_body.decode("utf-8", errors="ignore")
+                for m_ak in _re_422.finditer(r'"api_key"\s*:\s*"((?:[^"\\]|\\.){1,512})"', body_txt):
+                    try:
+                        val_ak = _json_422.loads(f'"{m_ak.group(1)}"')
+                    except Exception:
+                        val_ak = m_ak.group(1)
+                    if isinstance(val_ak, str) and val_ak.strip() and val_ak.strip() not in transient_keys:
+                        transient_keys.append(val_ak.strip())
+        except Exception:
+            pass
+        tk_opt = transient_keys or None
+        sanitized_errors: list[dict[str, Any]] = []
+        for err in raw_errs:
+            if not isinstance(err, dict):
+                continue
+            err_type = str(err.get("type") or "validation_error")
+            raw_loc = list(err.get("loc") or [])
+            if err_type == "extra_forbidden" and len(raw_loc) >= 2 and raw_loc[0] == "body":
+                # Never echo untrusted client-supplied unknown field names on HTTP 422 regardless of payload size!
+                safe_loc: list[Any] = ["body", "<unexpected_field>"]
+            else:
+                safe_loc = [
+                    redact_secrets(x, max_chars=120, extra_secrets=tk_opt) if isinstance(x, str) else x
+                    for x in raw_loc
+                ]
+            item: dict[str, Any] = {
+                "type": err_type,
+                "loc": safe_loc,
+                "msg": redact_secrets(str(err.get("msg") or "Invalid request payload."), max_chars=200, extra_secrets=tk_opt),
+            }
+            if prof_422 is not None:
+                try:
+                    item = redact_digest_payload_for_profile(prof_422, item, extra_keys=tk_opt)
+                except Exception:
+                    pass
+            sanitized_errors.append(item)
+        return JSONResponse(status_code=422, content={"detail": sanitized_errors})
+
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
         host_header = request.headers.get("host", "")
@@ -413,7 +578,7 @@ def create_console_app(
             "ok": True,
             "csrf_token": state.csrf_token,
             "memory_home": str(state.memory_home),
-            "offline_policy": "strict-local-zero-egress",
+            "offline_policy": "offline-by-default-opt-in-external-digest",
         }
 
     @app.get("/api/profiles")
@@ -474,6 +639,11 @@ def create_console_app(
                 tags=body.tags,
                 aliases=body.aliases,
                 boot=body.boot,
+                status=body.status,
+                valid_until=body.valid_until,
+                supersedes_id=body.supersedes_id,
+                auto_recall=body.auto_recall,
+                recall_hint=body.recall_hint,
                 force=body.force,
             )
         except Exception as exc:
@@ -538,6 +708,13 @@ def create_console_app(
                 occurred_at=body.occurred_at,
                 boot=body.boot,
                 archived=body.archived,
+                status=body.status,
+                valid_until=body.valid_until,
+                clear_valid_until=body.clear_valid_until,
+                supersedes_id=body.supersedes_id,
+                auto_recall=body.auto_recall,
+                recall_hint=body.recall_hint,
+                confirm_now=body.confirm_now,
             )
         except Exception as exc:
             raise _map_exception(exc)
@@ -614,6 +791,163 @@ def create_console_app(
         except Exception as exc:
             raise _map_exception(exc)
 
+    @app.get("/ai/{profile_id}/api/proactive")
+    def profile_get_proactive(profile_id: str):
+        try:
+            return get_proactive_status(state.get_bridge(profile_id).profile)
+        except Exception as exc:
+            raise _map_exception(exc)
+
+    @app.patch("/ai/{profile_id}/api/proactive")
+    def profile_update_proactive(profile_id: str, body: ProactiveConfigBody):
+        try:
+            prof = state.get_bridge(profile_id).profile
+            updates = {
+                k: v
+                for k, v in body.model_dump().items()
+                if v is not None
+            }
+            save_proactive_config(prof, updates)
+            return get_proactive_status(prof)
+        except Exception as exc:
+            raise _map_exception(exc)
+
+    @app.post("/ai/{profile_id}/api/proactive/reset-stats")
+    def profile_reset_shadow_stats(profile_id: str):
+        try:
+            prof = state.get_bridge(profile_id).profile
+            reset_shadow_stats(prof)
+            return get_proactive_status(prof)
+        except Exception as exc:
+            raise _map_exception(exc)
+
+    @app.get("/ai/{profile_id}/api/digest")
+    def profile_get_digest(profile_id: str, badge_only: bool = False):
+        prof = None
+        try:
+            prof = state.get_bridge(profile_id).profile
+            out = get_digest_badge_counts(prof) if badge_only else get_digest_status(prof)
+            return redact_digest_payload_for_profile(prof, out)
+        except Exception as exc:
+            raise _map_exception(exc, profile=prof)
+
+    @app.post("/ai/{profile_id}/api/digest/config")
+    def profile_update_digest(profile_id: str, body: DigestConfigBody):
+        prof = None
+        try:
+            prof = state.get_bridge(profile_id).profile
+            updates: dict[str, Any] = {
+                k: getattr(body, k)
+                for k in (
+                    "mode",
+                    "trigger_every_turns",
+                    "min_new_chars",
+                    "auto_apply",
+                    "direct_write_auto_approve",
+                    "persona_can_review_candidates",
+                    "max_ops_per_run",
+                    "api_base_url",
+                    "api_model",
+                    "api_timeout_sec",
+                    "subagent_model",
+                )
+                if k in body.model_fields_set and getattr(body, k) is not None
+            }
+            if body.reset_custom_prompt:
+                updates["reset_custom_prompt"] = True
+            elif body.custom_prompt is not None:
+                updates["custom_prompt"] = normalize_custom_prompt(body.custom_prompt)
+            save_digest_settings_atomic(
+                prof,
+                updates,
+                api_key=body.api_key.strip() if (body.api_key and body.api_key.strip()) else None,
+                clear_api_key=bool(body.clear_api_key),
+            )
+            return redact_digest_payload_for_profile(prof, get_digest_status(prof))
+        except Exception as exc:
+            raise _map_exception(exc, profile=prof)
+
+    @app.post("/ai/{profile_id}/api/digest/test")
+    def profile_test_digest(profile_id: str, body: DigestTestBody):
+        prof = None
+        transient_keys = [body.api_key.strip()] if (body.api_key and body.api_key.strip()) else None
+        try:
+            prof = state.get_bridge(profile_id).profile
+            res = test_external_llm_connection(
+                prof,
+                api_base_url=body.api_base_url,
+                api_model=body.api_model,
+                api_key=body.api_key,
+                anonymous=bool(body.anonymous),
+            )
+            res = redact_digest_payload_for_profile(prof, res, extra_keys=transient_keys)
+            if not res.get("ok"):
+                return JSONResponse(status_code=502, content=res)
+            return res
+        except Exception as exc:
+            http_exc = _map_exception(exc, profile=prof)
+            if transient_keys and prof is not None:
+                http_exc.detail = redact_digest_payload_for_profile(prof, http_exc.detail, extra_keys=transient_keys)
+            raise http_exc
+
+    @app.post("/ai/{profile_id}/api/digest/run")
+    def profile_run_digest(profile_id: str, body: DigestRunBody):
+        prof = None
+        try:
+            br = state.get_bridge(profile_id)
+            prof = br.profile
+            if body.executor == "subagent":
+                res = build_subagent_copy_command(
+                    br.profile,
+                    conversation_id=body.conversation_id,
+                )
+            else:
+                res = run_digest_external(
+                    br,
+                    conversation_id=body.conversation_id,
+                    transcript_path=None,
+                    force=True,
+                    allow_when_off=bool(body.allow_when_off),
+                    allow_unregistered_path=False,
+                )
+            res["digest_status"] = get_digest_status(br.profile)
+            res = redact_digest_payload_for_profile(br.profile, res)
+            if res.get("ok") is False:
+                return JSONResponse(status_code=502, content=res)
+            return res
+        except Exception as exc:
+            raise _map_exception(exc, profile=prof)
+
+    @app.post("/ai/{profile_id}/api/digest/candidates/approve")
+    def profile_approve_digest_cand(profile_id: str, body: DigestCandidateBody):
+        prof = None
+        try:
+            br = state.get_bridge(profile_id)
+            prof = br.profile
+            res = approve_digest_candidate(br, body.candidate_id)
+            res["digest_status"] = get_digest_status(br.profile)
+            res = redact_digest_payload_for_profile(br.profile, res)
+            approved_cnt = int(res.get("approved_count") or 0)
+            failed_cnt = int(res.get("failed_count") or 0)
+            if approved_cnt == 0 and failed_cnt > 0:
+                return JSONResponse(status_code=409, content=res)
+            if approved_cnt > 0 and failed_cnt > 0:
+                return JSONResponse(status_code=207, content=res)
+            return res
+        except Exception as exc:
+            raise _map_exception(exc, profile=prof)
+
+    @app.post("/ai/{profile_id}/api/digest/candidates/dismiss")
+    def profile_dismiss_digest_cand(profile_id: str, body: DigestCandidateBody):
+        prof = None
+        try:
+            prof = state.get_bridge(profile_id).profile
+            res = dismiss_digest_candidate(prof, body.candidate_id)
+            res["digest_status"] = get_digest_status(prof)
+            return redact_digest_payload_for_profile(prof, res)
+        except Exception as exc:
+            raise _map_exception(exc, profile=prof)
+
     @app.post("/ai/{profile_id}/api/backups")
     def profile_create_backup(profile_id: str):
         try:
@@ -656,7 +990,7 @@ def run_console_server(
     url_host = f"[{clean_host}]" if ":" in clean_host else clean_host
     url = f"http://{url_host}:{port}/?token={app.state.console_token}"
     print("=" * 72, flush=True)
-    print("Persona Memory Local Console (Loopback Only · Zero Egress)", flush=True)
+    print("Persona Memory Local Console (Loopback Only · Offline by Default)", flush=True)
     print(f"Open URL: {url}", flush=True)
     print("=" * 72, flush=True)
 

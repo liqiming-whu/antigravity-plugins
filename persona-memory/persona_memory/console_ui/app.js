@@ -13,7 +13,19 @@ const state = {
   selectedProfileId: null,
   graphData: { nodes: [], links: [] },
   graphSim: null,
+  hidePrivate: (() => {
+    try { return localStorage.getItem("pm_hide_private") === "1"; } catch { return false; }
+  })(),
+  proactiveData: null,
+  selectedProactiveMode: "off",
 };
+
+function syncPrivacyShieldUi() {
+  const btn = $("btnPrivacyShield");
+  if (!btn) return;
+  btn.textContent = state.hidePrivate ? "🛡 私密已隐藏" : "🛡 私密可见";
+  btn.classList.toggle("btn-shield-active", state.hidePrivate);
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -144,6 +156,9 @@ async function reloadActiveProfile() {
       renderProfilePills();
     }
     await loadCurrentTab(signal, epoch);
+    if (state.activeTab !== "settings") {
+      refreshProactiveBadge(signal, epoch);
+    }
   } catch (err) {
     if (err.name === "AbortError") return;
     showToast(err.message, true);
@@ -181,6 +196,26 @@ async function loadCurrentTab(signal = state.profileAbort?.signal, epoch = state
     await loadConflicts(signal, epoch);
   } else if (state.activeTab === "backups") {
     await loadBackups(signal, epoch);
+  } else if (state.activeTab === "settings") {
+    await loadProactiveSettings(signal, epoch);
+  }
+}
+
+async function refreshProactiveBadge(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
+  if (!reqProfile) return;
+  try {
+    const data = await apiFetch(profileApiFor(reqProfile, "/proactive"), { signal });
+    if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
+    state.proactiveData = data;
+    const mode = data?.config?.mode || "off";
+    const badge = $("badgeProactiveMode");
+    if (badge) {
+      badge.textContent = mode.toUpperCase();
+      badge.classList.toggle("hidden", mode === "off");
+    }
+  } catch {
+    // ignore badge errors
   }
 }
 
@@ -255,12 +290,25 @@ function worldChipClass(world) {
 function renderMemoryCards(items, isSearch) {
   const list = $("memoryList");
   clearEl(list);
-  if (!items.length) {
-    list.appendChild(el("div", "empty-state", isSearch ? "没有命中相关记忆，试试换个大白话说法或清空筛选。" : "这个角色目前还没有记录记忆。"));
+  const visibleItems = state.hidePrivate
+    ? items.filter((it) => (it.meta?.kind || it.kind) !== "private")
+    : items;
+  if (!visibleItems.length) {
+    list.appendChild(
+      el(
+        "div",
+        "empty-state",
+        state.hidePrivate && items.length
+          ? "当前结果均为 private 私密记忆，已由顶栏防窥护盾隐藏。"
+          : isSearch
+            ? "没有命中相关记忆，试试换个大白话说法或清空筛选。"
+            : "这个角色目前还没有记录记忆。",
+      ),
+    );
     return;
   }
   const selectedId = state.selectedDetail?.focal?.id;
-  for (const item of items) {
+  for (const item of visibleItems) {
     const meta = item.meta || {};
     const card = el(
       "article",
@@ -499,8 +547,10 @@ function initGraphCanvas(data) {
   stopGraphLoop();
   const canvas = $("graphCanvas");
   const emptyEl = $("graphEmpty");
-  const nodesRaw = data.nodes || [];
-  const linksRaw = data.links || [];
+  const nodesAll = data.nodes || [];
+  const nodesRaw = state.hidePrivate ? nodesAll.filter((n) => n.kind !== "private") : nodesAll;
+  const visibleSet = new Set(nodesRaw.map((n) => n.id));
+  const linksRaw = (data.links || []).filter((l) => visibleSet.has(l.source) && visibleSet.has(l.target));
 
   if (!nodesRaw.length) {
     emptyEl.classList.remove("hidden");
@@ -867,6 +917,31 @@ async function loadConflicts(signal = state.profileAbort?.signal, epoch = state.
       grid.appendChild(box);
     }
     card.appendChild(grid);
+    const ownerProfile = data.profile_id || state.activeProfileId;
+    const actRow = el("div", "conflict-actions");
+    const makeSupBtn = (keepSide, dropSide) => {
+      const btn = el("button", "btn btn-ghost btn-sm", `保留 #${keepSide.id} · 将 #${dropSide.id} 标为已被替代`);
+      btn.type = "button";
+      btn.addEventListener("click", async () => {
+        if (ownerProfile !== state.activeProfileId) {
+          showToast("角色已切换，已阻止跨角色裁决操作", true);
+          return;
+        }
+        try {
+          await apiFetch(profileApiFor(ownerProfile, `/memories/${dropSide.id}`), {
+            method: "PATCH",
+            body: { expected_revision: dropSide.revision, status: "superseded" },
+          });
+          showToast(`已将 #${dropSide.id} 标记为 superseded`);
+          await loadConflicts(state.profileAbort?.signal, state.profileEpoch);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      return btn;
+    };
+    actRow.append(makeSupBtn(c.a, c.b), makeSupBtn(c.b, c.a));
+    card.appendChild(actRow);
     list.appendChild(card);
   }
 }
@@ -941,6 +1016,137 @@ async function handleCreateBackup() {
   }
 }
 
+// ── Tab 6: Proactive Cue-Card & Shadow Mode Settings ────────────────────────
+
+function highlightModeButtons(mode) {
+  state.selectedProactiveMode = mode;
+  const map = { off: "modeBtnOff", shadow: "modeBtnShadow", inject: "modeBtnInject" };
+  for (const [m, id] of Object.entries(map)) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.remove("active", "active-shadow", "active-inject");
+    if (m === mode) {
+      btn.classList.add(m === "shadow" ? "active-shadow" : m === "inject" ? "active-inject" : "active");
+    }
+  }
+}
+
+function renderProactiveSettings(data) {
+  const cfg = data?.config || {};
+  const ipc = data?.ipc || {};
+  const st = data?.shadow_stats || {};
+  const mode = cfg.mode || "off";
+  highlightModeButtons(mode);
+  const badge = $("badgeProactiveMode");
+  if (badge) {
+    badge.textContent = mode.toUpperCase();
+    badge.classList.toggle("hidden", mode === "off");
+  }
+  $("proMinScore").value = cfg.min_score ?? 0.48;
+  $("proMinSemantic").value = cfg.min_semantic ?? 0.43;
+  $("proMaxCards").value = String(cfg.max_cards ?? 2);
+  $("proBudgetMs").value = cfg.budget_ms ?? 120;
+  $("proHardTimeoutMs").value = cfg.hard_timeout_ms ?? 200;
+  $("proDefaultWorld").value = cfg.default_world || "";
+  $("proAllowPrivate").checked = Boolean(cfg.allow_private);
+
+  const ipcBadge = $("ipcStatusBadge");
+  ipcBadge.className = `tag-chip ${ipc.active ? "chip-good" : "chip-boot"}`;
+  ipcBadge.textContent = ipc.active
+    ? `IPC 在线 · ${ipc.transport || "local"} (PID ${ipc.pid})`
+    : "IPC 未连接（待角色 MCP 启动后自动就绪）";
+
+  const grid = $("shadowMetricsGrid");
+  clearEl(grid);
+  const addM = (label, val) => {
+    const box = el("div", "shadow-metric");
+    box.append(el("span", "", label), el("strong", "", val));
+    grid.appendChild(box);
+  };
+  const rate = st.total_turns > 0 ? `${Math.round((st.would_inject_turns / st.total_turns) * 100)}%` : "-";
+  addM("评估轮次", String(st.total_turns ?? 0));
+  addM("IPC 请求", String(st.ipc_attempted ?? 0));
+  addM("命中轮次 / 占比", `${st.would_inject_turns ?? 0} (${rate})`);
+  addM("实际注入轮次", String(st.injected_turns ?? 0));
+  addM("延迟 P50", st.latency_p50_ms != null ? `${st.latency_p50_ms} ms` : "-");
+  addM("延迟 P95", st.latency_p95_ms != null ? `${st.latency_p95_ms} ms` : "-");
+
+  const skipBox = $("shadowSkipReasons");
+  clearEl(skipBox);
+  for (const [k, v] of Object.entries(st.skip_reasons || {}).sort((a, b) => b[1] - a[1])) {
+    skipBox.appendChild(el("span", "tag-chip", `跳过:${k} ×${v}`));
+  }
+
+  const recentBox = $("shadowRecentList");
+  clearEl(recentBox);
+  const events = st.recent_events || [];
+  if (!events.length) {
+    recentBox.appendChild(el("div", "empty-state", "暂无影子观测记录。切换到「影子观测 (shadow)」后对话几轮即可查看统计。"));
+    return;
+  }
+  for (const ev of [...events].reverse().slice(0, 8)) {
+    const card = el("div", "info-card");
+    const idsTxt = (ev.card_ids || []).length
+      ? `命中 #${ev.card_ids.join(", #")}（分: ${(ev.scores || []).join("/")}）`
+      : `未命中 (${ev.skip_reason || "none"})`;
+    card.appendChild(
+      el(
+        "div",
+        "muted",
+        `${formatTime(ev.ts)} · [${ev.mode || "-"}] · ${idsTxt}${ev.latency_ms != null ? ` · ${ev.latency_ms} ms` : ""}${ev.cache_hit ? " · 矩阵缓存命中" : ""}`,
+      ),
+    );
+    recentBox.appendChild(card);
+  }
+}
+
+async function loadProactiveSettings(signal = state.profileAbort?.signal, epoch = state.profileEpoch) {
+  const reqProfile = state.activeProfileId;
+  const data = await apiFetch(profileApiFor(reqProfile, "/proactive"), { signal });
+  if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId) return;
+  state.proactiveData = data;
+  renderProactiveSettings(data);
+}
+
+async function handleSaveProactiveSettings(evt) {
+  evt.preventDefault();
+  const ownerProfile = state.activeProfileId;
+  try {
+    const data = await apiFetch(profileApiFor(ownerProfile, "/proactive"), {
+      method: "PATCH",
+      body: {
+        mode: state.selectedProactiveMode,
+        min_score: Number($("proMinScore").value) || 0.48,
+        min_semantic: Number($("proMinSemantic").value) || 0.43,
+        max_cards: Number($("proMaxCards").value) || 2,
+        budget_ms: Number($("proBudgetMs").value) || 120,
+        hard_timeout_ms: Number($("proHardTimeoutMs").value) || 200,
+        default_world: $("proDefaultWorld").value.trim(),
+        allow_private: $("proAllowPrivate").checked,
+      },
+    });
+    if (ownerProfile !== state.activeProfileId) return;
+    state.proactiveData = data;
+    renderProactiveSettings(data);
+    showToast(`已保存主动召回配置：模式 ${data?.config?.mode || state.selectedProactiveMode}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function handleResetShadowStats() {
+  const ownerProfile = state.activeProfileId;
+  try {
+    const data = await apiFetch(profileApiFor(ownerProfile, "/proactive/reset-stats"), { method: "POST" });
+    if (ownerProfile !== state.activeProfileId) return;
+    state.proactiveData = data;
+    renderProactiveSettings(data);
+    showToast("已重置影子观测统计");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
 // ── Tabs, Theme & Bootstrap ─────────────────────────────────────────────────
 
 function switchTab(tabName) {
@@ -999,6 +1205,26 @@ function wireEvents() {
   $("btnRunConflictScan").addEventListener("click", () => loadConflicts(state.profileAbort?.signal, state.profileEpoch));
   $("btnReindex").addEventListener("click", handleReindex);
   $("btnCreateBackup").addEventListener("click", handleCreateBackup);
+
+  syncPrivacyShieldUi();
+  $("btnPrivacyShield").addEventListener("click", () => {
+    state.hidePrivate = !state.hidePrivate;
+    try { localStorage.setItem("pm_hide_private", state.hidePrivate ? "1" : "0"); } catch {}
+    syncPrivacyShieldUi();
+    if (state.activeTab === "memories") {
+      if (state.searchModeActive && $("searchInput").value.trim()) runSearch();
+      else renderMemoryCards(state.memories, false);
+    } else if (state.activeTab === "graph") {
+      initGraphCanvas(state.graphData);
+    }
+  });
+
+  for (const id of ["modeBtnOff", "modeBtnShadow", "modeBtnInject"]) {
+    $(id).addEventListener("click", () => highlightModeButtons($(id).dataset.mode));
+  }
+  $("proactiveSettingsForm").addEventListener("submit", handleSaveProactiveSettings);
+  $("btnReloadSettings").addEventListener("click", () => loadProactiveSettings(state.profileAbort?.signal, state.profileEpoch));
+  $("btnResetShadowStats").addEventListener("click", handleResetShadowStats);
 }
 
 async function bootstrap() {

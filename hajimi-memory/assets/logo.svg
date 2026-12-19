@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="hjmBg" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="hjmStar" x1="64" y1="42" x2="64" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded badge with ~10% margin -->
+  <rect x="13" y="13" width="102" height="102" rx="26" fill="url(#hjmBg)" stroke="#818cf8" stroke-width="3"/>
+  <!-- Cat ear silhouette -->
+  <path d="M30 62L36 31L55 46H73L92 31L98 62C101 82 86 98 64 98C42 98 27 82 30 62Z"
+        fill="#171b2e" stroke="#c7d2fe" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Inner ears -->
+  <path d="M39 48L41 37L49 44Z" fill="#f472b6" opacity="0.85"/>
+  <path d="M89 48L87 37L79 44Z" fill="#f472b6" opacity="0.85"/>
+  <!-- Starlight core -->
+  <path d="M64 49L68.5 63.5L83 68L68.5 72.5L64 87L59.5 72.5L45 68L59.5 63.5L64 49Z" fill="url(#hjmStar)"/>
+  <!-- Orbit sparkles -->
+  <circle cx="34" cy="25" r="2.6" fill="#fde047"/>
+  <circle cx="98" cy="96" r="2.2" fill="#a5b4fc"/>
+</svg>

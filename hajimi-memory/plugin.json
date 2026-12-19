@@ -1,0 +1,17 @@
+{
+  "name": "hajimi-memory",
+  "displayName": "哈基米记忆屋 (Hajimi Memory)",
+  "version": "1.0.0",
+  "description": "哈基米（Hajimi）专属本地主权长期记忆系统与「哈基米记忆屋」MCP App 面板：永久关闭技术降权、严格禁止私密区、物理隔离存储于 PLUGIN_DATA（桌面端与 agy CLI 共享主库），支持工程溯源验证新鲜度、实时召回模拟器、概念星图、上下文胶囊托盘与两阶段安全维护。",
+  "author": {
+    "name": "liqiming-whu",
+    "url": "https://github.com/liqiming-whu"
+  },
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/liqiming-whu/antigravity-plugins",
+  "suggestedPrompts": [
+    "打开哈基米记忆屋看看你的长期记忆和概念星图",
+    "把我们刚才定下来的工程决策记进你的长期记忆库喵",
+    "扫描一下哈基米记忆库里的待复核记忆与潜在冲突"
+  ]
+}

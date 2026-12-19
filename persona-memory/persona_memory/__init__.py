@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "2.0.1"
+__version__ = "2.2.1"
 
 from .native_store import ENGINE_NAME, SCHEMA_VERSION, OfflinePolicyError
 

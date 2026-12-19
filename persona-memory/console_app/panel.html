@@ -206,7 +206,7 @@
     .panel-header h2 { margin: 0; font-size: 15px; }
     .search-form { display: flex; flex: 1; min-width: 220px; gap: 7px; }
 
-    input[type="text"], input[type="search"], input[type="number"], select, textarea {
+    input[type="text"], input[type="password"], input[type="search"], input[type="number"], select, textarea {
       background: var(--bg-input);
       color: var(--text);
       border: 1px solid var(--border);
@@ -333,6 +333,25 @@
       border-radius: 9px; padding: 9px 11px; cursor: pointer;
     }
     .conflict-side:hover { border-color: var(--accent); }
+    .conflict-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+    .mode-segmented { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 12px; }
+    .mode-btn {
+      display: flex; flex-direction: column; gap: 3px; text-align: left;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--bg-card); color: var(--text); cursor: pointer; font: inherit;
+    }
+    .mode-btn strong { font-size: 13px; }
+    .mode-btn span { font-size: 11.5px; color: var(--muted); }
+    .mode-btn.active { border-color: var(--accent); background: rgba(98, 146, 255, 0.14); }
+    .mode-btn.active-shadow { border-color: var(--warn); background: rgba(240, 180, 76, 0.15); }
+    .mode-btn.active-inject { border-color: var(--good); background: rgba(67, 197, 158, 0.16); }
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 9px; margin-bottom: 10px; }
+    .settings-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .shadow-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0; }
+    .shadow-metric { background: var(--bg-card); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+    .shadow-metric span { display: block; font-size: 11px; color: var(--muted); }
+    .shadow-metric strong { font-size: 15px; }
+    .btn-shield-active { border-color: var(--warn) !important; color: var(--warn) !important; }
     .diff-box {
       background: var(--bg-card); border: 1px solid var(--border);
       border-radius: 8px; padding: 8px 10px; font-size: 12px;
@@ -380,7 +399,7 @@
         <span class="brand-dot" aria-hidden="true"></span>
         <div>
           <h1>记忆控制台</h1>
-          <p class="subtitle">Antigravity 原生隔离面板 · 严格离线零外发 · 数据仅在本地读取</p>
+          <p class="subtitle">Antigravity 原生隔离面板 · 默认本地离线（外接副模型整理需手动开启）· 角色物理隔离</p>
         </div>
       </div>
 
@@ -389,6 +408,7 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="btnPrivacyShield" class="btn btn-ghost" type="button" title="一键隐藏所有 private 私密记忆">🛡 私密可见</button>
         <button id="btnNewMemory" class="btn btn-primary" type="button">+ 新建记忆</button>
         <button id="btnRefresh" class="btn btn-ghost" type="button">刷新</button>
       </div>
@@ -423,6 +443,8 @@
       <button class="tab-btn" data-tab="reviews" type="button">待审核快照 <span id="badgeReviews" class="pill-badge hidden">0</span></button>
       <button class="tab-btn" data-tab="conflicts" type="button">冲突与体检</button>
       <button class="tab-btn" data-tab="backups" type="button">备份与恢复</button>
+      <button class="tab-btn" data-tab="settings" type="button">主动召回设置 <span id="badgeProactiveMode" class="pill-badge hidden">OFF</span></button>
+      <button class="tab-btn" data-tab="digest" type="button">自动整理 <span id="badgeDigestCands" class="pill-badge hidden">0</span></button>
     </nav>
 
     <main class="workspace">
@@ -531,6 +553,272 @@
           </div>
           <div id="backupList" class="card-stack"></div>
         </section>
+
+        <!-- Tab 6: Proactive Cue-Card & Shadow Mode Settings -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="panel-header">
+            <div>
+              <h2>主动线索卡 &amp; 影子模式（v2.1 · 分角色独立）</h2>
+              <p class="muted">复用当前角色常驻 MCP 的只读本地 IPC（Windows Named Pipe / Unix Socket），超时自动静默跳过，绝不阻断正常对话。</p>
+            </div>
+            <div class="filters">
+              <span id="ipcStatusBadge" class="tag-chip">IPC 检测中…</span>
+              <button id="btnReloadSettings" class="btn btn-ghost" type="button">刷新状态</button>
+            </div>
+          </div>
+
+          <article class="info-card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">当前角色运行模式</h3>
+                <p class="muted">建议先开启「影子观测 (shadow)」跑几天查看延迟与命中率，满意后再切换为「主动注入 (inject)」。</p>
+              </div>
+            </div>
+            <div class="mode-segmented" role="radiogroup" aria-label="主动召回模式">
+              <button id="modeBtnOff" class="mode-btn" data-mode="off" type="button">
+                <strong>关闭 (off · 默认)</strong>
+                <span>普通轮次零 IPC、零额外延迟，保持 100% 原始按需检索。</span>
+              </button>
+              <button id="modeBtnShadow" class="mode-btn" data-mode="shadow" type="button">
+                <strong>影子观测 (shadow)</strong>
+                <span>走本地 IPC 实测命中与耗时，只记脱敏计数，绝不注入对话。</span>
+              </button>
+              <button id="modeBtnInject" class="mode-btn" data-mode="inject" type="button">
+                <strong>主动注入 (inject)</strong>
+                <span>高置信命中时尾部追加 0–2 张轻量线索卡（≤160 tokens）。</span>
+              </button>
+            </div>
+
+            <form id="proactiveSettingsForm">
+              <div class="settings-grid">
+                <label>
+                  <span>综合得分门槛 (min_score)</span>
+                  <input id="proMinScore" type="number" min="0.25" max="0.95" step="0.01" value="0.48" />
+                </label>
+                <label>
+                  <span>语义相似度门槛 (min_semantic)</span>
+                  <input id="proMinSemantic" type="number" min="0.20" max="0.95" step="0.01" value="0.43" />
+                </label>
+                <label>
+                  <span>单轮最多卡片 (max_cards)</span>
+                  <select id="proMaxCards">
+                    <option value="1">1 张（更克制）</option>
+                    <option value="2" selected>2 张（默认上限）</option>
+                  </select>
+                </label>
+                <label>
+                  <span>检索预算 (budget_ms)</span>
+                  <input id="proBudgetMs" type="number" min="40" max="200" step="10" value="120" />
+                </label>
+                <label>
+                  <span>硬超时截止 (hard_timeout_ms)</span>
+                  <input id="proHardTimeoutMs" type="number" min="60" max="250" step="10" value="200" />
+                </label>
+                <label>
+                  <span>默认限定分区 (default_world)</span>
+                  <input id="proDefaultWorld" type="text" placeholder="留空表示不限分区，如 daily" />
+                </label>
+              </div>
+              <div class="filters" style="justify-content: space-between;">
+                <label class="checkbox-label">
+                  <input id="proAllowPrivate" type="checkbox" />
+                  <span>允许主动推荐 kind=private 私密条目（默认关闭，不建议开启）</span>
+                </label>
+                <button id="btnSaveProactiveSettings" class="btn btn-primary" type="submit">保存当前角色设置</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="info-card" style="margin-top: 10px;">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">影子模式观测统计（脱敏聚合 · 零原文落盘）</h3>
+                <p class="muted">仅记录轮次计数、命中记忆 ID、得分与耗时分布，绝不保存用户原话或记忆正文。</p>
+              </div>
+              <button id="btnResetShadowStats" class="btn btn-ghost btn-sm" type="button">重置统计</button>
+            </div>
+            <div id="shadowMetricsGrid" class="shadow-metrics"></div>
+            <div id="shadowSkipReasons" class="meta-chips" style="margin-bottom: 8px;"></div>
+            <div id="shadowRecentList" class="card-stack"></div>
+          </article>
+        </section>
+
+        <!-- Tab 7: v2.2 Auto-Digest & Flash Subagent Organizer -->
+        <section id="tab-digest" class="tab-panel">
+          <div class="panel-header">
+            <div>
+              <h2>会话自动整理与归档（v2.2 · 分角色独立）</h2>
+              <p class="muted">按增量书签从当前角色会话中提炼长期记忆，零导演壳侵入、100% 保留主对话缓存。支持外接副模型 / 本机 Ollama 或 Antigravity Flash 子智能体。</p>
+            </div>
+            <div class="filters">
+              <span id="digestModeBadge" class="tag-chip">OFF</span>
+              <button id="btnReloadDigest" class="btn btn-ghost" type="button">刷新</button>
+            </div>
+          </div>
+
+          <article class="info-card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">整理执行模式与写入放行策略</h3>
+                <p class="muted">角色自己调用 memory_remember / memory_revise 默认直接放行生效；后台自动整理默认先进下方候选审校箱。</p>
+              </div>
+            </div>
+            <div class="mode-segmented" role="radiogroup" aria-label="自动整理模式">
+              <button id="digModeOff" class="mode-btn" data-dmode="off" type="button">
+                <strong>关闭 (off · 默认)</strong>
+                <span>不跑自动会话整理，完全离线零外发。</span>
+              </button>
+              <button id="digModeExt" class="mode-btn" data-dmode="external_api" type="button">
+                <strong>外接副模型 / 本地 Ollama</strong>
+                <span>Stop 钩子满 N 轮后台异步整理，支持本地 Ollama 或 OpenAI 兼容接口。</span>
+              </button>
+              <button id="digModeSub" class="mode-btn" data-dmode="subagent" type="button">
+                <strong>Flash 子智能体 (memory-archivist)</strong>
+                <span>零外部 API，按需委派一次性 Flash 子智能体提炼后即刻销毁。</span>
+              </button>
+            </div>
+
+            <form id="digestSettingsForm">
+              <div class="settings-grid">
+                <label>
+                  <span>每累积轮数自动触发 (trigger_every_turns)</span>
+                  <input id="digTriggerTurns" type="number" min="2" max="40" step="1" value="6" />
+                </label>
+                <label>
+                  <span>最少新增字数门槛 (min_new_chars)</span>
+                  <input id="digMinNewChars" type="number" min="20" max="2000" step="10" value="120" />
+                </label>
+                <label>
+                  <span>单次最多提炼条数 (max_ops_per_run)</span>
+                  <input id="digMaxOps" type="number" min="1" max="8" step="1" value="4" />
+                </label>
+                <label>
+                  <span>请求总超时秒数 (api_timeout_sec)</span>
+                  <input id="digApiTimeout" type="number" min="10" max="120" step="5" value="45" />
+                </label>
+                <label>
+                  <span>Flash 子智能体模型档位</span>
+                  <select id="digSubagentModel">
+                    <option value="flash" selected>flash（推荐 · 快且省）</option>
+                    <option value="flash_lite">flash_lite（极速）</option>
+                    <option value="inherit">inherit（跟随主模型）</option>
+                  </select>
+                </label>
+                <label>
+                  <span>副模型 API 地址 (OpenAI 兼容 / Ollama)</span>
+                  <input id="digApiUrl" type="text" placeholder="如 http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1" />
+                </label>
+                <label>
+                  <span>副模型名称 (api_model)</span>
+                  <input id="digApiModel" type="text" placeholder="如 qwen2.5:7b / deepseek-chat / gemini-2.5-flash" />
+                </label>
+                <label>
+                  <span>API Key（独立保存 · 绑定当前域名 · 本地 Ollama 可留空）</span>
+                  <input id="digApiKey" type="password" autocomplete="off" placeholder="留空则保持当前域名已保存密钥不变" />
+                </label>
+              </div>
+              <div style="margin: 10px 0 8px;">
+                <div class="filters" style="justify-content: space-between; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                  <div class="filters" style="gap: 6px;">
+                    <label for="digCustomPrompt" style="font-size: 12.5px; font-weight: 600;">自定义整理提示词（外接副模型 / Flash 子智能体共用）</label>
+                    <span id="digPromptBadge" class="tag-chip chip-boot">使用默认</span>
+                    <span id="digPromptCounter" class="tag-chip">0 / 4000</span>
+                  </div>
+                  <div class="filters" style="gap: 6px;">
+                    <button id="btnResetDigestPrompt" class="btn btn-ghost btn-sm" type="button">恢复默认提示词</button>
+                  </div>
+                </div>
+                <textarea id="digCustomPrompt" rows="6" maxlength="4000" style="width: 100%; box-sizing: border-box; resize: vertical; line-height: 1.5;" placeholder="留空或与默认模板一致时自动使用内置默认提示词…"></textarea>
+                <p class="muted" style="margin-top: 4px;">
+                  支持 <code>{display_name}</code>（角色名）与 <code>{max_ops}</code>（单次上限）占位符；上限 4000 字（超限将拒绝保存而非截断）；JSON 输出格式与 <code>boot</code>/<code>private</code> 硬性安全底线会自动附加在末尾并由服务端事务强校验。
+                </p>
+              </div>
+              <div class="filters" style="justify-content: space-between; margin-top: 6px; flex-wrap: wrap; gap: 8px;">
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                  <label class="checkbox-label">
+                    <input id="digDirectAutoApprove" type="checkbox" checked />
+                    <span>角色主动写入 / 修改默认直接放行（关闭时落库并生成事后可回滚快照，推荐开启）</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="digAutoApply" type="checkbox" />
+                    <span>后台自动整理结果直接落库（关闭时先进下方候选箱审校；高风险覆写/替代仍暂存审校，boot 与 private 始终锁定保护）</span>
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="digPersonaCanReview" type="checkbox" disabled />
+                    <span>允许角色自主审核候选记忆（默认开启：开放查看、批准、润色入库与丢弃权限，Hook 也会按批次轻提醒；关闭时仅可在控制台人工审核）</span>
+                  </label>
+                </div>
+                <div class="filters">
+                  <button id="btnPresetOllama" class="btn btn-ghost btn-sm" type="button">填入本地 Ollama</button>
+                  <button id="btnClearApiKey" class="btn btn-ghost btn-sm" type="button">清除密钥</button>
+                  <button id="btnTestDigestApi" class="btn btn-ghost btn-sm" type="button">测试 API 连接</button>
+                  <button id="btnSaveDigestSettings" class="btn btn-primary" type="submit">保存整理设置</button>
+                </div>
+              </div>
+              <p id="digKeyHint" class="muted" style="margin-top: 6px;"></p>
+            </form>
+          </article>
+
+          <article class="info-card" style="margin-top: 10px;">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">候选记忆审校箱（后台整理暂存）</h3>
+                <p class="muted">核对后台提炼出的新增 / 修订 / 替代建议，一键批准落库或丢弃。</p>
+              </div>
+              <div class="filters">
+                <button id="btnApproveAllCands" class="btn btn-primary btn-sm hidden" type="button">全部批准</button>
+                <button id="btnClearAllCands" class="btn btn-ghost btn-sm hidden" type="button">全部清空</button>
+              </div>
+            </div>
+            <div id="digestCandidateList" class="card-stack"></div>
+          </article>
+
+          <article class="info-card" style="margin-top: 10px;">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">近期本角色会话与一键整理</h3>
+                <p class="muted">仅扫描属于当前角色的对话记录（严格分角色隔离），可随时点一下立即整理或直接复制 Flash 归档指令粘贴给角色。</p>
+              </div>
+            </div>
+            <div id="digestSubagentCmdBox" class="info-card hidden" style="margin-bottom: 10px; background: var(--bg-input);">
+              <div class="filters" style="justify-content: space-between; margin-bottom: 6px; gap: 6px;">
+                <span class="muted" style="font-weight: 600;">已生成的 Flash 归档指令（粘贴发送给当前角色即可）</span>
+                <button id="btnRecopySubagentCmd" class="btn btn-ghost btn-sm" type="button">再次复制</button>
+              </div>
+              <input id="digestSubagentCmdInput" type="text" readonly style="width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 12px;" />
+            </div>
+            <div id="digestSessionList" class="card-stack"></div>
+          </article>
+
+          <article class="info-card" style="margin-top: 10px;">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">角色原地压缩（自定义 Agent 兼容）</h3>
+                <p class="muted">一键复制带 <code>[/compact](slashCommand;compact)</code> 展开语法的角色专属压缩指令，切到角色输入框 <code>Ctrl+V</code> 粘贴回车即可触发原生压缩；压缩后 Hook 会自动提醒角色调用 <code>memory_boot</code> 接续长期记忆。</p>
+              </div>
+            </div>
+            <div class="filters" style="flex-wrap: wrap; gap: 6px;">
+              <button id="btnCopyCompactNormal" class="btn btn-primary btn-sm" type="button">复制常规压缩指令</button>
+              <button id="btnCopyCompactExtreme" class="btn btn-ghost btn-sm" type="button">复制极致压缩指令</button>
+            </div>
+            <div id="digestCompactCmdBox" class="info-card hidden" style="margin-top: 10px; background: var(--bg-input);">
+              <div class="filters" style="justify-content: space-between; margin-bottom: 6px; gap: 6px; flex-wrap: wrap;">
+                <span class="muted" style="font-weight: 600;">角色专属压缩指令（切到角色输入框 Ctrl+V 粘贴回车即触发原生压缩）</span>
+                <button id="btnRecopyCompactCmd" class="btn btn-ghost btn-sm" type="button">再次复制</button>
+              </div>
+              <input id="digestCompactCmdInput" type="text" readonly style="width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 12px;" />
+            </div>
+          </article>
+
+          <article class="info-card" style="margin-top: 10px;">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">近期整理日志</h3>
+              </div>
+            </div>
+            <div id="digestLogList" class="card-stack"></div>
+          </article>
+        </section>
       </div>
 
       <!-- Right Detail / Edit Drawer -->
@@ -586,6 +874,21 @@
             </label>
           </div>
           <div class="grid-2">
+            <label>
+              <span>生命周期状态 (status)</span>
+              <select id="editStatus">
+                <option value="active">active · 活跃</option>
+                <option value="fulfilled">fulfilled · 已兑现</option>
+                <option value="cancelled">cancelled · 已取消</option>
+                <option value="superseded">superseded · 已被替代</option>
+              </select>
+            </label>
+            <label>
+              <span>失效日期 (valid_until)</span>
+              <input id="editValidUntil" type="text" placeholder="如 2027-01-31（留空永久）" />
+            </label>
+          </div>
+          <div class="grid-2">
             <label class="checkbox-label">
               <input id="editBoot" type="checkbox" />
               <span>开场常驻 (boot)</span>
@@ -595,6 +898,14 @@
               <span>已归档 (archived)</span>
             </label>
           </div>
+          <label class="checkbox-label">
+            <input id="editAutoRecall" type="checkbox" />
+            <span>允许主动线索卡推荐 (auto_recall)</span>
+          </label>
+          <label>
+            <span>主动召回短线索覆盖 (recall_hint，≤120 字)</span>
+            <input id="editRecallHint" type="text" maxlength="120" placeholder="留空则使用截断后的触发书腰" />
+          </label>
           <label>
             <span>触发提示 (when_to_read)</span>
             <textarea id="editCue" rows="2"></textarea>
@@ -719,12 +1030,16 @@
   <script>
     (function () {
       const PROTOCOL_VERSION = '2026-01-26';
-      const RPC_TIMEOUT_MS = 45_000;
+      const RPC_TIMEOUT_MS = 130_000;
+      const MAX_CUSTOM_PROMPT_CHARS = 4000;
 
       let nextRpcId = 1;
       let trustedHostOrigin = '';
       let hostCapabilities = {};
       const pendingRpc = new Map();
+      // Survives resetProfileView. A -> B -> A must wait for A's earlier settings
+      // update before reloading A, without blocking independent edits to B.
+      const pendingDigestUpdates = new Map();
 
       const state = {
         profiles: [],
@@ -737,7 +1052,35 @@
         graphData: { nodes: [], links: [] },
         graphSim: null,
         pendingConfirmAction: null,
+        hidePrivate: (() => {
+          try { return localStorage.getItem('pm_hide_private') === '1'; } catch { return false; }
+        })(),
+        proactiveData: null,
+        proactiveReady: false,
+        proactiveBusy: false,
+        proactiveBusySeq: 0,
+        proactiveBusyToken: 0,
+        proactiveLoadSeq: 0,
+        selectedProactiveMode: 'off',
+        digestData: null,
+        digestReady: false,
+        digestBusy: false,
+        digestBusySeq: 0,
+        digestBusyToken: 0,
+        digestLoadSeq: 0,
+        digestBadgeSeq: 0,
+        digApiKeyOrigin: '',
+        selectedDigestMode: 'off',
+        lastSubagentCmd: null,
+        lastCompactCmd: null,
       };
+
+      function syncPrivacyShieldUi() {
+        const btn = $('btnPrivacyShield');
+        if (!btn) return;
+        btn.textContent = state.hidePrivate ? '🛡 私密已隐藏' : '🛡 私密可见';
+        btn.classList.toggle('btn-shield-active', state.hidePrivate);
+      }
 
       const $ = (id) => document.getElementById(id);
 
@@ -759,6 +1102,36 @@
         box.classList.remove('hidden');
         clearTimeout(showToast._timer);
         showToast._timer = setTimeout(() => box.classList.add('hidden'), 3800);
+      }
+
+      function extractUrlOrigin(rawUrl) {
+        const s = String(rawUrl || '').trim();
+        if (!s) return '';
+        try {
+          const u = new URL(s);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+          return (u.protocol + '//' + u.host).toLowerCase();
+        } catch {
+          return '';
+        }
+      }
+
+      function clearApiKeyIfOriginChanged(updateOriginOnEmpty) {
+        const input = $('digApiKey');
+        const urlEl = $('digApiUrl');
+        if (!input || !urlEl) return false;
+        const nextOrigin = extractUrlOrigin(urlEl.value);
+        const hasKey = Boolean(input.value.trim());
+        // Never allow an unbound key (entered before valid URL) or cross-origin key to survive URL setup/switch!
+        if (hasKey && (!state.digApiKeyOrigin || !nextOrigin || nextOrigin !== state.digApiKeyOrigin)) {
+          input.value = '';
+          state.digApiKeyOrigin = nextOrigin;
+          return true;
+        }
+        if (!hasKey && updateOriginOnEmpty) {
+          state.digApiKeyOrigin = nextOrigin;
+        }
+        return false;
       }
 
       function formatBytes(bytes) {
@@ -820,7 +1193,10 @@
         if (!supportsServerTools()) {
           throw new Error('当前宿主视图未开放 serverTools 能力');
         }
-        const res = await sendRpc('tools/call', { name, arguments: args || {} });
+        const res = await sendRpc('tools/call', {
+          name: 'pm_app_rpc',
+          arguments: { action: name, payload: args || {} },
+        });
         if (!res || typeof res !== 'object') {
           throw new Error('服务端返回格式异常');
         }
@@ -867,10 +1243,27 @@
 
       function resetProfileView() {
         state.profileEpoch++;
+        state.proactiveLoadSeq++;
+        state.digestLoadSeq++;
+        state.digestBadgeSeq++;
         state.memories = [];
         state.searchModeActive = false;
         state.selectedDetail = null;
         state.graphData = { nodes: [], links: [] };
+        state.proactiveData = null;
+        state.proactiveReady = false;
+        state.proactiveBusy = false;
+        state.proactiveBusySeq++;
+        state.proactiveBusyToken = 0;
+        state.selectedProactiveMode = 'off';
+        state.digestData = null;
+        state.digestReady = false;
+        state.digestBusy = false;
+        state.digestBusySeq++;
+        state.digestBusyToken = 0;
+        state.digApiKeyOrigin = '';
+        state.selectedDigestMode = 'off';
+        state.lastSubagentCmd = null;
         stopGraphLoop();
 
         $('searchInput').value = '';
@@ -882,6 +1275,61 @@
         clearEl($('conflictList'));
         clearEl($('backupList'));
         $('hygieneSummary').classList.add('hidden');
+
+        // Strictly clear all Tab 6 proactive UI DOM & inputs to prevent cross-profile leakage
+        highlightModeButtons('off');
+        $('proMinScore').value = 0.48;
+        $('proMinSemantic').value = 0.43;
+        $('proMaxCards').value = '2';
+        $('proBudgetMs').value = 120;
+        $('proHardTimeoutMs').value = 200;
+        $('proDefaultWorld').value = '';
+        $('proAllowPrivate').checked = false;
+        const ipcBadge = $('ipcStatusBadge');
+        if (ipcBadge) {
+          ipcBadge.className = 'tag-chip chip-boot';
+          ipcBadge.textContent = '正在切换角色配置…';
+        }
+        clearEl($('shadowMetricsGrid'));
+        clearEl($('shadowSkipReasons'));
+        clearEl($('shadowRecentList'));
+        const proBadge = $('badgeProactiveMode');
+        if (proBadge) proBadge.classList.add('hidden');
+        setProactiveControlsEnabled(false);
+
+        // Strictly clear all Tab 7 digest UI DOM & inputs to prevent cross-profile leakage
+        highlightDigestModeButtons('off');
+        clearEl($('digestCandidateList'));
+        clearEl($('digestSessionList'));
+        clearEl($('digestLogList'));
+        $('btnApproveAllCands').classList.add('hidden');
+        $('btnClearAllCands').classList.add('hidden');
+        $('digestSubagentCmdBox').classList.add('hidden');
+        $('digestSubagentCmdInput').value = '';
+        state.lastCompactCmd = null;
+        const compactBox = $('digestCompactCmdBox');
+        const compactInput = $('digestCompactCmdInput');
+        if (compactBox) compactBox.classList.add('hidden');
+        if (compactInput) compactInput.value = '';
+        $('digTriggerTurns').value = 6;
+        $('digMinNewChars').value = 120;
+        $('digMaxOps').value = 4;
+        $('digApiTimeout').value = 45;
+        $('digSubagentModel').value = 'flash';
+        $('digApiUrl').value = '';
+        $('digApiModel').value = '';
+        $('digApiKey').value = '';
+        $('digDirectAutoApprove').checked = true;
+        $('digAutoApply').checked = false;
+        $('digPersonaCanReview').checked = false;
+        $('digCustomPrompt').value = '';
+        $('digPromptBadge').textContent = '…';
+        $('digPromptBadge').className = 'tag-chip';
+        $('digKeyHint').textContent = '正在切换角色配置…';
+        $('badgeDigestCands').classList.add('hidden');
+        $('digestModeBadge').textContent = '…';
+        updatePromptCounter();
+        setDigestControlsEnabled(false);
       }
 
       async function selectProfile(profileId) {
@@ -905,6 +1353,12 @@
             renderProfilePills();
           }
           await loadCurrentTab(epoch);
+          if (state.activeTab !== 'settings') {
+            refreshProactiveBadge(epoch);
+          }
+          if (state.activeTab !== 'digest') {
+            refreshDigestBadge(epoch);
+          }
         } catch (err) {
           if (epoch !== state.profileEpoch) return;
           showToast(err.message, true);
@@ -941,6 +1395,28 @@
           await loadConflicts(epoch);
         } else if (state.activeTab === 'backups') {
           await loadBackups(epoch);
+        } else if (state.activeTab === 'settings') {
+          await loadProactiveSettings(epoch);
+        } else if (state.activeTab === 'digest') {
+          await loadDigestStatus(epoch);
+        }
+      }
+
+      async function refreshProactiveBadge(epoch = state.profileEpoch) {
+        const reqProfile = state.activeProfileId;
+        if (!reqProfile) return;
+        const reqSeq = state.proactiveLoadSeq;
+        try {
+          const data = await callAppTool('pm_app_get_proactive_settings', { profile_id: reqProfile });
+          if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || reqSeq !== state.proactiveLoadSeq) return;
+          const mode = (data.config && data.config.mode) || 'off';
+          const badge = $('badgeProactiveMode');
+          if (badge) {
+            badge.textContent = mode.toUpperCase();
+            badge.classList.toggle('hidden', mode === 'off');
+          }
+        } catch {
+          // ignore badge errors
         }
       }
 
@@ -1019,14 +1495,25 @@
       function renderMemoryCards(items, isSearch) {
         const list = $('memoryList');
         clearEl(list);
-        if (!items.length) {
+        const visibleItems = state.hidePrivate
+          ? items.filter((it) => ((it.meta && it.meta.kind) || it.kind) !== 'private')
+          : items;
+        if (!visibleItems.length) {
           list.appendChild(
-            el('div', 'empty-state', isSearch ? '没有命中相关记忆，试试换个大白话或清空筛选。' : '当前角色还没有记录记忆。'),
+            el(
+              'div',
+              'empty-state',
+              state.hidePrivate && items.length
+                ? '当前结果均为 private 私密记忆，已由顶栏防窥护盾隐藏。'
+                : isSearch
+                  ? '没有命中相关记忆，试试换个大白话或清空筛选。'
+                  : '当前角色还没有记录记忆。',
+            ),
           );
           return;
         }
         const selectedId = state.selectedDetail && state.selectedDetail.focal && state.selectedDetail.focal.id;
-        for (const item of items) {
+        for (const item of visibleItems) {
           const meta = item.meta || {};
           const card = el(
             'article',
@@ -1053,6 +1540,9 @@
           chips.appendChild(el('span', 'tag-chip', '重要度:' + (meta.importance || 'medium')));
           if ((item.tags || []).includes('boot') || item.is_boot) {
             chips.appendChild(el('span', 'tag-chip chip-boot', 'boot'));
+          }
+          if (meta.status && meta.status !== 'active') {
+            chips.appendChild(el('span', 'tag-chip chip-danger', '状态:' + meta.status));
           }
           if (meta.archived) chips.appendChild(el('span', 'tag-chip chip-danger', '已归档'));
           if (item.pending_review) chips.appendChild(el('span', 'tag-chip chip-danger', '待审核'));
@@ -1102,8 +1592,12 @@
         $('editKind').value = meta.kind || 'episode';
         $('editImportance').value = meta.importance || 'medium';
         $('editConfidence').value = meta.confidence || 'confirmed';
+        $('editStatus').value = meta.status || 'active';
+        $('editValidUntil').value = meta.valid_until || '';
         $('editBoot').checked = (f.tags || []).includes('boot');
         $('editArchived').checked = Boolean(meta.archived);
+        $('editAutoRecall').checked = meta.auto_recall !== false;
+        $('editRecallHint').value = meta.recall_hint || '';
         $('editCue').value = f.when_to_read || '';
         $('editContent').value = f.content || '';
         $('purgeConfirmInput').value = '';
@@ -1140,8 +1634,12 @@
             kind: $('editKind').value,
             importance: $('editImportance').value,
             confidence: $('editConfidence').value,
+            status: $('editStatus').value,
+            valid_until: $('editValidUntil').value.trim(),
             boot: $('editBoot').checked,
             archived: $('editArchived').checked,
+            auto_recall: $('editAutoRecall').checked,
+            recall_hint: $('editRecallHint').value.trim(),
             new_when_to_read: $('editCue').value.trim(),
             new_content: $('editContent').value.trim(),
           });
@@ -1243,8 +1741,10 @@
         stopGraphLoop();
         const canvas = $('graphCanvas');
         const emptyEl = $('graphEmpty');
-        const nodesRaw = (data && data.nodes) || [];
-        const linksRaw = (data && data.links) || [];
+        const nodesAll = (data && data.nodes) || [];
+        const nodesRaw = state.hidePrivate ? nodesAll.filter((n) => n.kind !== 'private') : nodesAll;
+        const visibleSet = new Set(nodesRaw.map((n) => n.id));
+        const linksRaw = ((data && data.links) || []).filter((l) => visibleSet.has(l.source) && visibleSet.has(l.target));
 
         if (!nodesRaw.length) {
           emptyEl.classList.remove('hidden');
@@ -1589,6 +2089,33 @@
             grid.appendChild(box);
           }
           card.appendChild(grid);
+          const ownerProfile = data.profile_id || state.activeProfileId;
+          const actRow = el('div', 'conflict-actions');
+          const makeSupersedeBtn = (keepSide, dropSide) => {
+            const btn = el('button', 'btn btn-ghost btn-sm', '保留 #' + keepSide.id + ' · 将 #' + dropSide.id + ' 标为已被替代');
+            btn.type = 'button';
+            btn.addEventListener('click', async () => {
+              if (ownerProfile !== state.activeProfileId) {
+                showToast('角色已切换，已阻止跨角色裁决操作', true);
+                return;
+              }
+              try {
+                await callAppTool('pm_app_revise_memory', {
+                  profile_id: ownerProfile,
+                  concept_id: dropSide.id,
+                  expected_revision: dropSide.revision,
+                  status: 'superseded',
+                });
+                showToast('已将 #' + dropSide.id + ' 标记为 superseded');
+                await loadConflicts();
+              } catch (err) {
+                showToast(err.message, true);
+              }
+            });
+            return btn;
+          };
+          actRow.append(makeSupersedeBtn(c.a, c.b), makeSupersedeBtn(c.b, c.a));
+          card.appendChild(actRow);
           list.appendChild(card);
         }
       }
@@ -1663,6 +2190,890 @@
         }
       }
 
+      // ── Tab 6: Proactive Cue-Card & Shadow Mode Settings ──────────────────
+
+      function setProactiveControlsEnabled(enabled) {
+        const allow = Boolean(enabled) && !state.proactiveBusy;
+        for (const id of [
+          'modeBtnOff', 'modeBtnShadow', 'modeBtnInject',
+          'btnSaveProactiveSettings', 'btnResetShadowStats',
+          'proMinScore', 'proMinSemantic', 'proMaxCards',
+          'proBudgetMs', 'proHardTimeoutMs', 'proDefaultWorld', 'proAllowPrivate',
+        ]) {
+          const node = $(id);
+          if (node) node.disabled = !allow;
+        }
+        const reloadBtn = $('btnReloadSettings');
+        if (reloadBtn) reloadBtn.disabled = Boolean(state.proactiveBusy);
+      }
+
+      function acquireProactiveBusy() {
+        const token = ++state.proactiveBusySeq;
+        state.proactiveBusyToken = token;
+        state.proactiveBusy = true;
+        setProactiveControlsEnabled(false);
+        return token;
+      }
+
+      function releaseProactiveBusy(token, ownerProfile, ownerEpoch) {
+        if (
+          token === state.proactiveBusyToken &&
+          ownerProfile === state.activeProfileId &&
+          ownerEpoch === state.profileEpoch
+        ) {
+          state.proactiveBusyToken = 0;
+          state.proactiveBusy = false;
+          setProactiveControlsEnabled(state.proactiveReady);
+        }
+      }
+
+      function highlightModeButtons(mode) {
+        state.selectedProactiveMode = mode;
+        const map = { off: 'modeBtnOff', shadow: 'modeBtnShadow', inject: 'modeBtnInject' };
+        for (const [m, id] of Object.entries(map)) {
+          const btn = $(id);
+          if (!btn) continue;
+          btn.classList.remove('active', 'active-shadow', 'active-inject');
+          if (m === mode) {
+            btn.classList.add(m === 'shadow' ? 'active-shadow' : m === 'inject' ? 'active-inject' : 'active');
+          }
+        }
+      }
+
+      function renderProactiveSettings(data) {
+        const cfg = (data && data.config) || {};
+        const ipc = (data && data.ipc) || {};
+        const st = (data && data.shadow_stats) || {};
+        const mode = cfg.mode || 'off';
+        highlightModeButtons(mode);
+
+        const badge = $('badgeProactiveMode');
+        if (badge) {
+          badge.textContent = mode.toUpperCase();
+          badge.classList.toggle('hidden', mode === 'off');
+        }
+
+        $('proMinScore').value = cfg.min_score ?? 0.48;
+        $('proMinSemantic').value = cfg.min_semantic ?? 0.43;
+        $('proMaxCards').value = String(cfg.max_cards ?? 2);
+        $('proBudgetMs').value = cfg.budget_ms ?? 120;
+        $('proHardTimeoutMs').value = cfg.hard_timeout_ms ?? 200;
+        $('proDefaultWorld').value = cfg.default_world || '';
+        $('proAllowPrivate').checked = Boolean(cfg.allow_private);
+
+        const ipcBadge = $('ipcStatusBadge');
+        ipcBadge.className = 'tag-chip ' + (ipc.active ? 'chip-good' : 'chip-boot');
+        ipcBadge.textContent = ipc.active
+          ? 'IPC 在线 · ' + (ipc.transport || 'local') + ' (PID ' + ipc.pid + ')'
+          : 'IPC 未连接（待对应角色 MCP 启动后自动就绪）';
+
+        const grid = $('shadowMetricsGrid');
+        clearEl(grid);
+        const addM = (label, val) => {
+          const box = el('div', 'shadow-metric');
+          box.append(el('span', '', label), el('strong', '', val));
+          grid.appendChild(box);
+        };
+        const rate = st.total_turns > 0 ? Math.round((st.would_inject_turns / st.total_turns) * 100) + '%' : '-';
+        addM('评估轮次', String(st.total_turns ?? 0));
+        addM('IPC 请求', String(st.ipc_attempted ?? 0));
+        addM('命中轮次 / 占比', (st.would_inject_turns ?? 0) + ' (' + rate + ')');
+        addM('实际注入轮次', String(st.injected_turns ?? 0));
+        addM('延迟 P50', st.latency_p50_ms != null ? st.latency_p50_ms + ' ms' : '-');
+        addM('延迟 P95', st.latency_p95_ms != null ? st.latency_p95_ms + ' ms' : '-');
+
+        const skipBox = $('shadowSkipReasons');
+        clearEl(skipBox);
+        const skips = Object.entries(st.skip_reasons || {});
+        if (skips.length) {
+          for (const [k, v] of skips.sort((a, b) => b[1] - a[1])) {
+            skipBox.appendChild(el('span', 'tag-chip', '跳过:' + k + ' ×' + v));
+          }
+        }
+
+        const recentBox = $('shadowRecentList');
+        clearEl(recentBox);
+        const events = st.recent_events || [];
+        if (!events.length) {
+          recentBox.appendChild(el('div', 'empty-state', '暂无影子观测记录。将上方模式设为「影子观测 (shadow)」后正常对话几轮，这里会显示脱敏命中统计。'));
+          return;
+        }
+        for (const ev of [...events].reverse().slice(0, 8)) {
+          const card = el('div', 'info-card');
+          const idsTxt = (ev.card_ids || []).length ? '命中 #' + ev.card_ids.join(', #') + '（分: ' + (ev.scores || []).join('/') + '）' : '未命中 (' + (ev.skip_reason || 'none') + ')';
+          card.appendChild(
+            el(
+              'div',
+              'muted',
+              formatTime(ev.ts) + ' · [' + (ev.mode || '-') + '] · ' + idsTxt +
+                (ev.latency_ms != null ? ' · ' + ev.latency_ms + ' ms' : '') +
+                (ev.cache_hit ? ' · 矩阵缓存命中' : ''),
+            ),
+          );
+          recentBox.appendChild(card);
+        }
+      }
+
+      async function loadProactiveSettings(epoch = state.profileEpoch) {
+        const reqProfile = state.activeProfileId;
+        if (!reqProfile) return;
+        if (state.proactiveBusy && epoch === state.profileEpoch) return;
+        const reqSeq = ++state.proactiveLoadSeq;
+        state.proactiveReady = false;
+        setProactiveControlsEnabled(false);
+        try {
+          const data = await callAppTool('pm_app_get_proactive_settings', { profile_id: reqProfile });
+          if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || reqSeq !== state.proactiveLoadSeq) return;
+          state.proactiveData = data;
+          state.proactiveReady = true;
+          renderProactiveSettings(data);
+          setProactiveControlsEnabled(true);
+        } catch (err) {
+          if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || reqSeq !== state.proactiveLoadSeq) return;
+          state.proactiveReady = false;
+          setProactiveControlsEnabled(false);
+          const ipcBadge = $('ipcStatusBadge');
+          if (ipcBadge) {
+            ipcBadge.className = 'tag-chip chip-danger';
+            ipcBadge.textContent = '配置读取失败';
+          }
+          showToast(err && err.message ? err.message : '读取主动召回配置失败', true);
+        }
+      }
+
+      async function handleSaveProactiveSettings(evt) {
+        evt.preventDefault();
+        if (!state.proactiveReady || state.proactiveBusy) {
+          showToast('当前角色主动召回配置尚未加载完成，请稍候重试', true);
+          return;
+        }
+        const ownerProfile = state.activeProfileId;
+        const ownerEpoch = state.profileEpoch;
+        const mutSeq = ++state.proactiveLoadSeq;
+        const busyToken = acquireProactiveBusy();
+        try {
+          const data = await callAppTool('pm_app_update_proactive_settings', {
+            profile_id: ownerProfile,
+            mode: state.selectedProactiveMode,
+            min_score: Number($('proMinScore').value) || 0.48,
+            min_semantic: Number($('proMinSemantic').value) || 0.43,
+            max_cards: Number($('proMaxCards').value) || 2,
+            budget_ms: Number($('proBudgetMs').value) || 120,
+            hard_timeout_ms: Number($('proHardTimeoutMs').value) || 200,
+            default_world: $('proDefaultWorld').value.trim(),
+            allow_private: $('proAllowPrivate').checked,
+          });
+          if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) return;
+          if (mutSeq === state.proactiveLoadSeq) {
+            state.proactiveReady = true;
+            state.proactiveData = data;
+            renderProactiveSettings(data);
+            showToast('已保存主动召回配置：模式 ' + ((data.config && data.config.mode) || state.selectedProactiveMode));
+          }
+        } catch (err) {
+          if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+            showToast(err.message, true);
+          }
+        } finally {
+          releaseProactiveBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
+      async function handleResetShadowStats() {
+        if (!state.proactiveReady || state.proactiveBusy) {
+          showToast('当前角色主动召回配置尚未加载完成，请稍候重试', true);
+          return;
+        }
+        const ownerProfile = state.activeProfileId;
+        const ownerEpoch = state.profileEpoch;
+        const mutSeq = ++state.proactiveLoadSeq;
+        const busyToken = acquireProactiveBusy();
+        try {
+          const data = await callAppTool('pm_app_reset_shadow_stats', { profile_id: ownerProfile });
+          if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) return;
+          if (mutSeq === state.proactiveLoadSeq) {
+            state.proactiveReady = true;
+            state.proactiveData = data;
+            renderProactiveSettings(data);
+            showToast('已重置影子观测统计');
+          }
+        } catch (err) {
+          if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+            showToast(err.message, true);
+          }
+        } finally {
+          releaseProactiveBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
+      // ── Tab 7: v2.2 Auto-Digest & Flash Subagent Organizer ────────────────
+
+      function setDigestControlsEnabled(enabled) {
+        const allow = Boolean(enabled) && !state.digestBusy;
+        for (const id of [
+          'digModeOff', 'digModeExt', 'digModeSub',
+          'digTriggerTurns', 'digMinNewChars', 'digMaxOps', 'digApiTimeout', 'digSubagentModel',
+          'digApiUrl', 'digApiModel', 'digApiKey', 'digCustomPrompt',
+          'digDirectAutoApprove', 'digAutoApply', 'digPersonaCanReview',
+          'btnSaveDigestSettings', 'btnResetDigestPrompt',
+          'btnClearApiKey', 'btnTestDigestApi', 'btnPresetOllama',
+          'btnApproveAllCands', 'btnClearAllCands', 'btnRecopySubagentCmd',
+          'btnCopyCompactNormal', 'btnCopyCompactExtreme',
+          'btnRecopyCompactCmd',
+        ]) {
+          const node = $(id);
+          if (node) node.disabled = !allow;
+        }
+        const reloadBtn = $('btnReloadDigest');
+        if (reloadBtn) reloadBtn.disabled = Boolean(state.digestBusy);
+      }
+
+      function acquireDigestBusy() {
+        const token = ++state.digestBusySeq;
+        state.digestBusyToken = token;
+        state.digestBusy = true;
+        setDigestControlsEnabled(false);
+        return token;
+      }
+
+      function releaseDigestBusy(token, ownerProfile, ownerEpoch) {
+        if (
+          token === state.digestBusyToken &&
+          ownerProfile === state.activeProfileId &&
+          ownerEpoch === state.profileEpoch
+        ) {
+          state.digestBusyToken = 0;
+          state.digestBusy = false;
+          setDigestControlsEnabled(state.digestReady);
+        }
+      }
+
+      function updatePromptCounter() {
+        const ta = $('digCustomPrompt');
+        const counter = $('digPromptCounter');
+        if (!ta || !counter) return;
+        const len = ta.value.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().length;
+        counter.textContent = len + ' / ' + MAX_CUSTOM_PROMPT_CHARS;
+        counter.className = 'tag-chip' + (len > MAX_CUSTOM_PROMPT_CHARS ? ' chip-danger' : '');
+      }
+
+      function highlightDigestModeButtons(mode) {
+        state.selectedDigestMode = mode || 'off';
+        const map = { off: 'digModeOff', external_api: 'digModeExt', subagent: 'digModeSub' };
+        for (const [m, id] of Object.entries(map)) {
+          const btn = $(id);
+          if (!btn) continue;
+          btn.classList.remove('active', 'active-shadow', 'active-inject');
+          if (m === state.selectedDigestMode) {
+            btn.classList.add(m === 'external_api' ? 'active-inject' : m === 'subagent' ? 'active-shadow' : 'active');
+          }
+        }
+      }
+
+      function updateDigestBadges(data) {
+        const cnt = (data && data.candidates_count) || 0;
+        const badge = $('badgeDigestCands');
+        if (badge) {
+          badge.textContent = String(cnt);
+          badge.classList.toggle('hidden', cnt <= 0);
+        }
+        const mode = (data && ((data.config && data.config.mode) || data.mode)) || 'off';
+        const mb = $('digestModeBadge');
+        if (mb) {
+          mb.textContent = mode === 'external_api' ? '外接副模型' : mode === 'subagent' ? 'FLASH 子智能体' : 'OFF';
+          mb.className = 'tag-chip ' + (mode === 'off' ? 'chip-boot' : 'chip-good');
+        }
+      }
+
+      async function refreshDigestBadge(epoch = state.profileEpoch) {
+        const reqProfile = state.activeProfileId;
+        if (!reqProfile) return;
+        const badgeSeq = ++state.digestBadgeSeq;
+        try {
+          const data = await callAppTool('pm_app_get_digest_status', {
+            profile_id: reqProfile,
+            badge_only: true,
+          });
+          if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || badgeSeq !== state.digestBadgeSeq) return;
+          updateDigestBadges(data);
+        } catch {
+          // ignore badge errors
+        }
+      }
+
+      function renderDigestStatus(data, ownerProfile, ownerEpoch) {
+        const bindProfile = ownerProfile || (data && data.profile_id) || state.activeProfileId;
+        const bindEpoch = ownerEpoch != null ? ownerEpoch : state.profileEpoch;
+        if (bindProfile !== state.activeProfileId || bindEpoch !== state.profileEpoch) return;
+        if (!data || data.profile_id !== bindProfile || !data.config ||
+            typeof data.config !== 'object' || Array.isArray(data.config)) {
+          state.digestData = null;
+          state.digestReady = false;
+          $('digPersonaCanReview').checked = false;
+          setDigestControlsEnabled(false);
+          throw new Error('自动整理配置无效或角色不匹配，请重新加载。');
+        }
+        state.digestBadgeSeq++;
+
+        const cfg = (data && data.config) || {};
+        updateDigestBadges(data);
+        highlightDigestModeButtons(cfg.mode || 'off');
+
+        $('digTriggerTurns').value = cfg.trigger_every_turns ?? 6;
+        $('digMinNewChars').value = cfg.min_new_chars ?? 120;
+        $('digMaxOps').value = cfg.max_ops_per_run ?? 4;
+        $('digApiTimeout').value = cfg.api_timeout_sec ?? 45;
+        $('digSubagentModel').value = cfg.subagent_model || 'flash';
+        $('digApiUrl').value = cfg.api_base_url || '';
+        $('digApiModel').value = cfg.api_model || '';
+        $('digApiKey').value = '';
+        state.digApiKeyOrigin = extractUrlOrigin(cfg.api_base_url || '');
+        $('digDirectAutoApprove').checked = !('direct_write_auto_approve' in cfg) || cfg.direct_write_auto_approve === true;
+        $('digAutoApply').checked = cfg.auto_apply === true;
+        $('digPersonaCanReview').checked = !('persona_can_review_candidates' in cfg) || cfg.persona_can_review_candidates === true;
+        const usingCustom = Boolean(data.using_custom_prompt);
+        const defaultPrompt = data.default_prompt || '';
+        $('digCustomPrompt').value = (cfg.custom_prompt && cfg.custom_prompt.trim()) ? cfg.custom_prompt : defaultPrompt;
+        updatePromptCounter();
+        const pBadge = $('digPromptBadge');
+        if (pBadge) {
+          pBadge.textContent = usingCustom ? '已自定义' : '使用默认';
+          pBadge.className = 'tag-chip ' + (usingCustom ? 'chip-good' : 'chip-boot');
+        }
+        const boundOrigin = data.api_key_bound_origin ? ' · 绑定源：' + data.api_key_bound_origin : '';
+        $('digKeyHint').textContent = data.has_api_key
+          ? '已单独安全保存 API Key（脱敏预览：' + (data.api_key_masked || '****') + boundOrigin + '）；留空不会覆盖，切换不同 API 域名会自动清除旧密钥。'
+          : '当前未保存 API Key（使用本机 Ollama 可直接留空）。';
+
+        const candList = $('digestCandidateList');
+        clearEl(candList);
+        const cands = data.candidates || [];
+        $('btnApproveAllCands').classList.toggle('hidden', cands.length === 0);
+        $('btnClearAllCands').classList.toggle('hidden', cands.length === 0);
+        if (!cands.length) {
+          candList.appendChild(el('div', 'empty-state', '暂无待审核的后台整理候选记忆。'));
+        } else {
+          for (const c of cands) {
+            const card = el('article', 'info-card');
+            const head = el('div', 'card-head');
+            const title = c.op === 'revise'
+              ? '[修订 #' + c.target_id + '] ' + (c.target_name || '')
+              : (c.op === 'supersede' ? '[替代 #' + c.supersedes_id + '] ' : '[新增] ') + (c.name || '');
+            head.append(el('strong', '', title));
+
+            const chips = el('div', 'meta-chips');
+            chips.appendChild(el('span', worldChipClass(c.world), c.world || 'daily'));
+            chips.appendChild(el('span', 'tag-chip', c.kind || 'episode'));
+            if (c.importance) chips.appendChild(el('span', 'tag-chip', '重要度:' + c.importance));
+            if (c.confidence) {
+              chips.appendChild(el('span', 'tag-chip ' + (c.confidence === 'confirmed' ? 'chip-good' : 'chip-boot'), '可信度:' + c.confidence));
+            }
+            if (c.status && c.status !== 'active') chips.appendChild(el('span', 'tag-chip chip-danger', '状态:' + c.status));
+            if (c.valid_until) chips.appendChild(el('span', 'tag-chip', '有效期至:' + c.valid_until));
+            if (c.retry_reason) chips.appendChild(el('span', 'tag-chip chip-danger', '需人工核对'));
+            for (const t of c.tags || []) chips.appendChild(el('span', 'tag-chip', '#' + t));
+            for (const t of c.add_tags || []) chips.appendChild(el('span', 'tag-chip chip-good', '+#' + t));
+            for (const t of c.remove_tags || []) chips.appendChild(el('span', 'tag-chip chip-danger', '-#' + t));
+
+            card.append(head, chips);
+
+            const cueTxt = c.op === 'revise' ? c.new_when_to_read : c.when_to_read;
+            if (cueTxt) card.appendChild(el('div', 'card-cue', '触发书腰：' + cueTxt));
+
+            const bodyParts = [];
+            if (c.op === 'revise') {
+              if (c.append) bodyParts.push('追加：' + c.append);
+              if (c.new_content) bodyParts.push('替换正文：' + c.new_content);
+              if (c.status) bodyParts.push('状态变更→ ' + c.status);
+              if (c.valid_until) bodyParts.push('失效日期→ ' + c.valid_until);
+            } else {
+              if (c.content) bodyParts.push(c.content);
+            }
+            if ((c.aliases || []).length) bodyParts.push('别名：' + c.aliases.join(' / '));
+            if ((c.add_aliases || []).length) bodyParts.push('新增别名：' + c.add_aliases.join(' / '));
+            if (c.retry_reason) bodyParts.push('待确认原因：' + c.retry_reason);
+            card.appendChild(el('p', 'card-snippet', bodyParts.join('\n') || '(无正文变化)'));
+
+            const metaLine = el(
+              'div',
+              'muted',
+              '来源：' + (c.executor || '-') +
+                (c.expected_revision ? ' · 基准 rev ' + c.expected_revision : '') +
+                (c.reason ? ' · 理由：' + c.reason : ''),
+            );
+            const actions = el('div', 'filters');
+            actions.style.marginTop = '8px';
+            const btnOk = el('button', 'btn btn-primary btn-sm', '批准入库');
+            btnOk.type = 'button';
+            btnOk.addEventListener('click', () => handleApproveDigestCand(c.candidate_id, bindProfile, bindEpoch));
+            const btnNo = el('button', 'btn btn-ghost btn-sm', '丢弃');
+            btnNo.type = 'button';
+            btnNo.addEventListener('click', () => handleDismissDigestCand(c.candidate_id, bindProfile, bindEpoch));
+            actions.append(btnOk, btnNo);
+            card.append(metaLine, actions);
+            candList.appendChild(card);
+          }
+        }
+
+        const cmdBox = $('digestSubagentCmdBox');
+        if (cmdBox) {
+          const sameProf = state.lastSubagentCmd && state.lastSubagentCmd.profileId === bindProfile && state.lastSubagentCmd.epoch === bindEpoch;
+          cmdBox.classList.toggle('hidden', !sameProf);
+          if (sameProf) $('digestSubagentCmdInput').value = state.lastSubagentCmd.cmdText || '';
+        }
+        const compactBox = $('digestCompactCmdBox');
+        if (compactBox) {
+          const sameCompact = state.lastCompactCmd && state.lastCompactCmd.profileId === bindProfile && state.lastCompactCmd.epoch === bindEpoch;
+          compactBox.classList.toggle('hidden', !sameCompact);
+          if (sameCompact) $('digestCompactCmdInput').value = state.lastCompactCmd.cmdText || '';
+        }
+
+        const sessList = $('digestSessionList');
+        clearEl(sessList);
+        const sessions = data.sessions || [];
+        const extReady = cfg.mode === 'external_api' && Boolean((cfg.api_base_url || '').trim()) && Boolean((cfg.api_model || '').trim());
+        if (!sessions.length) {
+          sessList.appendChild(el('div', 'empty-state', '暂未检测到属于当前角色的会话日志。先和该角色聊一轮后刷新即可显示。'));
+        } else {
+          for (const s of sessions) {
+            const card = el('article', 'info-card');
+            const head = el('div', 'card-head');
+            const shortCid = String(s.conversation_id || '').slice(0, 12);
+            head.append(
+              el('strong', '', '会话 ' + shortCid + '…'),
+              el('span', 'tag-chip ' + (s.pending_turns > 0 ? 'chip-good' : 'chip-boot'), '未整理 ' + s.pending_turns + ' 轮 / 共 ' + s.total_turns + ' 轮'),
+            );
+            const sub = el('div', 'muted', '最近活跃：' + formatTime(s.last_active_at) + (s.last_digested_at ? ' · 上次整理：' + formatTime(s.last_digested_at) : ''));
+            const actions = el('div', 'filters');
+            actions.style.marginTop = '8px';
+            const btnExt = el('button', 'btn btn-primary btn-sm', '副模型立即整理');
+            btnExt.type = 'button';
+            btnExt.disabled = state.digestBusy || s.pending_turns <= 0 || !extReady;
+            if (!extReady) {
+              btnExt.title = '请先切换为「外接副模型 / 本地 Ollama」模式并保存 API 地址与模型名后再手动触发';
+            }
+            btnExt.addEventListener('click', () => handleRunDigestNow(s.conversation_id, 'external_api', bindProfile, bindEpoch));
+
+            const btnSub = el('button', 'btn btn-ghost btn-sm', '复制 Flash 归档指令');
+            btnSub.type = 'button';
+            btnSub.disabled = state.digestBusy || s.pending_turns <= 0;
+            btnSub.addEventListener('click', () => handleRunDigestNow(s.conversation_id, 'subagent', bindProfile, bindEpoch));
+
+            actions.append(btnExt, btnSub);
+            card.append(head, sub, actions);
+            sessList.appendChild(card);
+          }
+        }
+
+        const logList = $('digestLogList');
+        clearEl(logList);
+        const logs = data.run_logs || [];
+        if (!logs.length) {
+          logList.appendChild(el('div', 'empty-state', '暂无整理执行记录。'));
+        } else {
+          for (const lg of logs.slice(0, 8)) {
+            const card = el('div', 'info-card');
+            if (lg.executor === 'persona_review') {
+              const revTxt = lg.applied ? '入库 ' + lg.applied : (lg.rejected ? '丢弃 ' + lg.rejected : '已处理');
+              card.append(el('div', 'muted', formatTime(lg.ts) + ' · [角色自主审校] · ' + revTxt));
+            } else {
+              const remTxt = lg.remaining_turns > 0 ? ' · 剩余 ' + lg.remaining_turns + ' 轮' : '';
+              const statusTxt = lg.ok
+                ? '暂存 ' + (lg.staged || 0) + ' / 直写 ' + (lg.applied || 0) + (lg.rejected ? ' / 拦截 ' + lg.rejected : '')
+                : '失败: ' + (lg.error || 'unknown');
+              card.append(
+                el('div', 'muted', formatTime(lg.ts) + ' · [' + (lg.executor || '-') + '] · 读 ' + (lg.turns_read || 0) + ' 轮' + remTxt + ' · ' + statusTxt),
+              );
+            }
+            if (lg.summary) card.append(el('div', '', lg.summary));
+            logList.appendChild(card);
+          }
+        }
+        setDigestControlsEnabled(true);
+      }
+
+      async function updateDigestSettings(payload) {
+        const pid = payload.profile_id;
+        const request = callAppTool('pm_app_update_digest_settings', payload);
+        pendingDigestUpdates.set(pid, request);
+        try {
+          return await request;
+        } finally {
+          if (pendingDigestUpdates.get(pid) === request) pendingDigestUpdates.delete(pid);
+        }
+      }
+
+      async function loadDigestStatus(epoch = state.profileEpoch) {
+        const reqProfile = state.activeProfileId;
+        if (!reqProfile || epoch !== state.profileEpoch || state.digestBusy) return;
+        const reqSeq = ++state.digestLoadSeq;
+        state.digestReady = false;
+        setDigestControlsEnabled(false);
+        try {
+          const pending = pendingDigestUpdates.get(reqProfile);
+          if (pending) {
+            await Promise.allSettled([pending]);
+            if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || reqSeq !== state.digestLoadSeq) return;
+          }
+          const data = await callAppTool('pm_app_get_digest_status', { profile_id: reqProfile });
+          if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || reqSeq !== state.digestLoadSeq) return;
+          state.digestData = data;
+          state.digestReady = true;
+          renderDigestStatus(data, reqProfile, epoch);
+        } catch (err) {
+          if (epoch !== state.profileEpoch || reqProfile !== state.activeProfileId || reqSeq !== state.digestLoadSeq) return;
+          state.digestReady = false;
+          $('digPersonaCanReview').checked = false;
+          setDigestControlsEnabled(false);
+          showToast(err && err.message ? err.message : '读取自动整理状态失败', true);
+        }
+      }
+
+      async function handleSaveDigestSettings(evt) {
+        evt.preventDefault();
+        if (!state.digestReady || state.digestBusy) {
+          showToast('当前角色配置尚未加载完成，请稍候重试', true);
+          return;
+        }
+        const ownerProfile = state.activeProfileId;
+        const ownerEpoch = state.profileEpoch;
+        if (clearApiKeyIfOriginChanged(false)) {
+          showToast('检测到 API 地址来源变更或密钥尚未绑定有效地址，已清空未绑定密钥，请确认地址后重试', true);
+          return;
+        }
+        const rawPrompt = $('digCustomPrompt').value.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+        if (rawPrompt.length > MAX_CUSTOM_PROMPT_CHARS) {
+          showToast('自定义整理提示词超过 ' + MAX_CUSTOM_PROMPT_CHARS + ' 字上限（当前 ' + rawPrompt.length + ' 字），请精简后保存', true);
+          return;
+        }
+        const mutSeq = ++state.digestLoadSeq;
+        const busyToken = acquireDigestBusy();
+        try {
+          const payload = {
+            profile_id: ownerProfile,
+            mode: state.selectedDigestMode,
+            trigger_every_turns: Math.trunc(Number($('digTriggerTurns').value) || 6),
+            min_new_chars: Math.trunc(Number($('digMinNewChars').value) || 120),
+            max_ops_per_run: Math.trunc(Number($('digMaxOps').value) || 4),
+            api_timeout_sec: Math.trunc(Number($('digApiTimeout').value) || 45),
+            subagent_model: $('digSubagentModel').value || 'flash',
+            api_base_url: $('digApiUrl').value.trim(),
+            api_model: $('digApiModel').value.trim(),
+            direct_write_auto_approve: $('digDirectAutoApprove').checked,
+            auto_apply: $('digAutoApply').checked,
+            persona_can_review_candidates: $('digPersonaCanReview').checked,
+          };
+          const defPrompt = ((state.digestData && state.digestData.default_prompt) || '').trim();
+          payload.custom_prompt = (!rawPrompt || rawPrompt === defPrompt) ? '' : rawPrompt;
+          const rawKey = $('digApiKey').value.trim();
+          if (rawKey) payload.api_key = rawKey;
+          const data = await updateDigestSettings(payload);
+          if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) return;
+          if (mutSeq === state.digestLoadSeq) {
+            state.digestData = data;
+            state.digestReady = true;
+            releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+            renderDigestStatus(data, ownerProfile, ownerEpoch);
+            showToast('已保存自动整理设置（模式：' + ((data.config && data.config.mode) || state.selectedDigestMode) + '）');
+          }
+        } catch (err) {
+          if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+            showToast(err.message, true);
+          }
+        } finally {
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
+      async function handleTestDigestApi() {
+        if (!state.digestReady || state.digestBusy) return;
+        const ownerProfile = state.activeProfileId;
+        const ownerEpoch = state.profileEpoch;
+        if (clearApiKeyIfOriginChanged(false)) {
+          showToast('检测到 API 地址来源变更或密钥尚未绑定有效地址，已清空未绑定密钥，请确认地址后重试', true);
+          return;
+        }
+        const busyToken = acquireDigestBusy();
+        try {
+          showToast('正在测试副模型 / Ollama 连接…');
+          const res = await callAppTool('pm_app_test_digest_api', {
+            profile_id: ownerProfile,
+            api_base_url: $('digApiUrl').value.trim(),
+            api_model: $('digApiModel').value.trim(),
+            api_key: $('digApiKey').value.trim(),
+          });
+          if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) return;
+          if (res.ok) {
+            const extra = res.model_found === false ? '（注意：目标模型名未出现在 /models 列表中）' : '';
+            showToast('连接成功 · ' + res.latency_ms + ' ms · 发现 ' + (res.models_count || 0) + ' 个模型' + extra);
+          } else {
+            showToast('连接失败：' + (res.error || '未知错误'), true);
+          }
+        } catch (err) {
+          if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+            showToast('连接测试失败：' + err.message, true);
+          }
+        } finally {
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
+      async function copyTextClientFallback(text, isStillValid) {
+        const stillValid = () => (typeof isStillValid === 'function' ? Boolean(isStillValid()) : true);
+        if (!stillValid()) return false;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+            return stillValid();
+          }
+        } catch {
+          // sandboxed iframe fallback below
+        }
+        if (!stillValid()) return false;
+        let ta = null;
+        try {
+          ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          const ok = document.execCommand('copy');
+          return Boolean(ok) && stillValid();
+        } catch {
+          return false;
+        } finally {
+          if (ta && ta.parentNode) {
+            try { ta.parentNode.removeChild(ta); } catch {}
+          }
+        }
+      }
+
+      async function handleRunDigestNow(conversationId, executor, boundProfile, boundEpoch) {
+        const ownerProfile = boundProfile || state.activeProfileId;
+        const ownerEpoch = boundEpoch != null ? boundEpoch : state.profileEpoch;
+        if (!state.digestReady || state.digestBusy) return;
+        if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) {
+          showToast('角色已切换，已阻止跨角色整理操作', true);
+          return;
+        }
+        const mutSeq = ++state.digestLoadSeq;
+        const isOwnerStillActive = () =>
+          ownerProfile === state.activeProfileId &&
+          ownerEpoch === state.profileEpoch &&
+          mutSeq === state.digestLoadSeq;
+        const busyToken = acquireDigestBusy();
+        try {
+          if (executor === 'subagent') {
+            const res = await callAppTool('pm_app_run_digest_now', {
+              profile_id: ownerProfile,
+              conversation_id: conversationId,
+              executor: 'subagent',
+              copy_to_clipboard: true,
+            });
+            if (!isOwnerStillActive()) return;
+            // Release THIS operation's busy token before async clipboard fallback so a newer Save
+            // acquires its own token and cannot be prematurely unlocked when clipboard finishes!
+            releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+            if (res.digest_status) {
+              state.digestData = res.digest_status;
+              renderDigestStatus(res.digest_status, ownerProfile, ownerEpoch);
+            }
+            if (res.skipped) {
+              showToast('暂无可整理的新增轮次（' + res.reason + '）');
+              return;
+            }
+            const cmdText = res.subagent_command || (
+              '请调用 memory-archivist 子智能体（Model: "' + (res.subagent_model || 'flash') + '"）整理当前记忆：' +
+              '--profile ' + ownerProfile + ' --conversation-id ' + conversationId
+            );
+            state.lastSubagentCmd = {
+              profileId: ownerProfile,
+              epoch: ownerEpoch,
+              conversationId,
+              cmdText,
+            };
+            const cmdBox = $('digestSubagentCmdBox');
+            const cmdInput = $('digestSubagentCmdInput');
+            if (cmdBox && cmdInput) {
+              cmdInput.value = cmdText;
+              cmdBox.classList.remove('hidden');
+            }
+            const copied = Boolean(res.copied_to_clipboard) || await copyTextClientFallback(cmdText, isOwnerStillActive);
+            if (!isOwnerStillActive()) return;
+            if (copied) {
+              showToast('已复制 Flash 归档指令到剪贴板，直接粘贴发给当前角色即可');
+            } else {
+              if (cmdInput) {
+                cmdInput.focus();
+                cmdInput.select();
+              }
+              showToast('指令已生成，请从下方输入框手动按 Ctrl+C 复制');
+            }
+            return;
+          }
+          showToast('正在调用副模型整理增量对话…');
+          const res = await callAppTool('pm_app_run_digest_now', {
+            profile_id: ownerProfile,
+            conversation_id: conversationId,
+            executor: 'external_api',
+          });
+          if (!isOwnerStillActive()) return;
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+          if (res.digest_status) {
+            state.digestData = res.digest_status;
+            renderDigestStatus(res.digest_status, ownerProfile, ownerEpoch);
+          }
+          if (res.skipped) {
+            showToast('已跳过：' + (res.reason || 'no_new_turns'));
+          } else if (res.ok === false) {
+            const firstErr = (res.apply_errors && res.apply_errors[0]) || res.error || '部分或全部操作失败';
+            showToast('整理异常：' + firstErr + '（已暂存 ' + (res.staged_count || 0) + ' 条）', true);
+          } else {
+            const remMsg = res.remaining_turns > 0 ? '，尚余 ' + res.remaining_turns + ' 轮可继续整理' : '';
+            showToast('整理完成：暂存 ' + (res.staged_count || 0) + ' 条，直写 ' + (res.applied_count || 0) + ' 条' + remMsg);
+            if ((res.applied_count || 0) > 0) await reloadActiveProfile();
+          }
+        } catch (err) {
+          if (isOwnerStillActive()) {
+            showToast('整理失败：' + err.message, true);
+          }
+        } finally {
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
+      async function handlePrepareCompact(mode) {
+        const ownerProfile = state.activeProfileId;
+        const ownerEpoch = state.profileEpoch;
+        if (!ownerProfile || !state.digestReady || state.digestBusy) return;
+        const modeVal = mode === 'extreme' ? 'extreme' : 'normal';
+        const isOwnerStillActive = () =>
+          ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch;
+        const busyToken = acquireDigestBusy();
+        try {
+          const res = await callAppTool('pm_app_prepare_compact', {
+            profile_id: ownerProfile,
+            mode: modeVal,
+            copy_to_clipboard: true,
+          });
+          if (!isOwnerStillActive()) return;
+          const cmdText = String(res.command || '').trim();
+          if (!cmdText) {
+            showToast('生成压缩指令失败', true);
+            return;
+          }
+          state.lastCompactCmd = {
+            profileId: ownerProfile,
+            epoch: ownerEpoch,
+            mode: modeVal,
+            cmdText,
+          };
+          const box = $('digestCompactCmdBox');
+          const inp = $('digestCompactCmdInput');
+          if (box && inp) {
+            inp.value = cmdText;
+            box.classList.remove('hidden');
+          }
+          const copied = Boolean(res.copied_to_clipboard) || await copyTextClientFallback(cmdText, isOwnerStillActive);
+          if (!isOwnerStillActive()) return;
+          if (copied) {
+            showToast(modeVal === 'extreme' ? '已复制极致压缩指令，在角色聊天框 Ctrl+V 回车即可触发' : '已复制常规压缩指令，在角色聊天框 Ctrl+V 回车即可触发');
+          } else {
+            if (inp) {
+              inp.focus();
+              inp.select();
+            }
+            showToast('压缩指令已生成，请选中下方输入框按 Ctrl+C 复制');
+          }
+        } catch (err) {
+          if (isOwnerStillActive()) {
+            showToast((err && err.message) || '操作失败', true);
+          }
+        } finally {
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
+      async function handleApproveDigestCand(candidateId, boundProfile, boundEpoch) {
+        const ownerProfile = boundProfile || state.activeProfileId;
+        const ownerEpoch = boundEpoch != null ? boundEpoch : state.profileEpoch;
+        if (!state.digestReady || state.digestBusy) return;
+        if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) {
+          showToast('角色已切换，已阻止跨角色审批操作', true);
+          return;
+        }
+        const mutSeq = ++state.digestLoadSeq;
+        const busyToken = acquireDigestBusy();
+        let shouldReload = false;
+        try {
+          const res = await callAppTool('pm_app_approve_digest_candidate', {
+            profile_id: ownerProfile,
+            candidate_id: candidateId,
+          });
+          if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch || mutSeq !== state.digestLoadSeq) return;
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+          if (res.digest_status) {
+            state.digestData = res.digest_status;
+            renderDigestStatus(res.digest_status, ownerProfile, ownerEpoch);
+          }
+          const approved = Number(res.approved_count || 0);
+          const failed = Number(res.failed_count || 0);
+          const firstErr = (res.failed && res.failed[0] && res.failed[0].error) || '';
+          if (failed > 0 && approved === 0) {
+            showToast('批准未生效：' + (firstErr || '目标冲突或已受保护，候选已保留'), true);
+          } else if (failed > 0) {
+            showToast('部分批准：成功 ' + approved + ' 条，未通过 ' + failed + ' 条' + (firstErr ? '（' + firstErr + '）' : ''), true);
+          } else {
+            showToast('已批准落库 ' + approved + ' 条记忆');
+          }
+          shouldReload = approved > 0;
+        } catch (err) {
+          if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+            showToast('批准失败：' + err.message, true);
+          }
+        } finally {
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+        if (shouldReload && ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+          await reloadActiveProfile();
+        }
+      }
+
+      async function handleDismissDigestCand(candidateId, boundProfile, boundEpoch) {
+        const ownerProfile = boundProfile || state.activeProfileId;
+        const ownerEpoch = boundEpoch != null ? boundEpoch : state.profileEpoch;
+        if (!state.digestReady || state.digestBusy) return;
+        if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) {
+          showToast('角色已切换，已阻止跨角色丢弃操作', true);
+          return;
+        }
+        const mutSeq = ++state.digestLoadSeq;
+        const busyToken = acquireDigestBusy();
+        try {
+          const res = await callAppTool('pm_app_dismiss_digest_candidate', {
+            profile_id: ownerProfile,
+            candidate_id: candidateId,
+          });
+          if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch || mutSeq !== state.digestLoadSeq) return;
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+          if (res.digest_status) {
+            state.digestData = res.digest_status;
+            renderDigestStatus(res.digest_status, ownerProfile, ownerEpoch);
+          }
+          showToast('已丢弃 ' + (res.removed_count || 0) + ' 条候选记忆');
+        } catch (err) {
+          if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+            showToast(err.message, true);
+          }
+        } finally {
+          releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+        }
+      }
+
       // ── Tabs & Event Wiring ───────────────────────────────────────────────
 
       function switchTab(tabName) {
@@ -1674,7 +3085,9 @@
         document.querySelectorAll('.tab-panel').forEach((panel) => {
           panel.classList.toggle('active', panel.id === 'tab-' + tabName);
         });
-        loadCurrentTab();
+        loadCurrentTab().catch((err) => {
+          showToast(err && err.message ? err.message : '加载页签失败', true);
+        });
       }
 
       function wireEvents() {
@@ -1725,6 +3138,133 @@
         $('btnReindexMissing').addEventListener('click', () => handleReindex(false));
         $('btnReindexForce').addEventListener('click', () => handleReindex(true));
         $('btnCreateBackup').addEventListener('click', handleCreateBackup);
+
+        syncPrivacyShieldUi();
+        $('btnPrivacyShield').addEventListener('click', () => {
+          state.hidePrivate = !state.hidePrivate;
+          try { localStorage.setItem('pm_hide_private', state.hidePrivate ? '1' : '0'); } catch {}
+          syncPrivacyShieldUi();
+          if (state.activeTab === 'memories') {
+            if (state.searchModeActive && $('searchInput').value.trim()) runSearch();
+            else renderMemoryCards(state.memories, false);
+          } else if (state.activeTab === 'graph') {
+            initGraphCanvas(state.graphData);
+          }
+        });
+
+        for (const id of ['modeBtnOff', 'modeBtnShadow', 'modeBtnInject']) {
+          $(id).addEventListener('click', () => highlightModeButtons($(id).dataset.mode));
+        }
+        $('proactiveSettingsForm').addEventListener('submit', handleSaveProactiveSettings);
+        $('btnReloadSettings').addEventListener('click', () => loadProactiveSettings());
+        $('btnResetShadowStats').addEventListener('click', handleResetShadowStats);
+
+        for (const id of ['digModeOff', 'digModeExt', 'digModeSub']) {
+          $(id).addEventListener('click', () => highlightDigestModeButtons($(id).dataset.dmode));
+        }
+        $('digestSettingsForm').addEventListener('submit', handleSaveDigestSettings);
+        $('btnReloadDigest').addEventListener('click', () => loadDigestStatus());
+        $('btnTestDigestApi').addEventListener('click', handleTestDigestApi);
+        $('digApiKey').addEventListener('input', () => {
+          state.digApiKeyOrigin = extractUrlOrigin($('digApiUrl').value);
+        });
+        $('digApiUrl').addEventListener('input', () => clearApiKeyIfOriginChanged(true));
+        $('digApiUrl').addEventListener('change', () => clearApiKeyIfOriginChanged(true));
+        $('btnPresetOllama').addEventListener('click', () => {
+          highlightDigestModeButtons('external_api');
+          $('digApiUrl').value = 'http://127.0.0.1:11434/v1';
+          if (!$('digApiModel').value.trim()) $('digApiModel').value = 'qwen2.5:7b';
+          $('digApiKey').value = '';
+          state.digApiKeyOrigin = extractUrlOrigin('http://127.0.0.1:11434/v1');
+          showToast('已填入本地 Ollama 默认地址并清空密钥输入框，确认模型名后点保存即可');
+        });
+        $('digCustomPrompt').addEventListener('input', updatePromptCounter);
+        $('btnResetDigestPrompt').addEventListener('click', async () => {
+          if (!state.digestReady || state.digestBusy) return;
+          const ownerProfile = state.activeProfileId;
+          const ownerEpoch = state.profileEpoch;
+          const mutSeq = ++state.digestLoadSeq;
+          const busyToken = acquireDigestBusy();
+          try {
+            const data = await updateDigestSettings({
+              profile_id: ownerProfile,
+              reset_custom_prompt: true,
+            });
+            if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) return;
+            if (mutSeq === state.digestLoadSeq) {
+              state.digestData = data;
+              releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+              renderDigestStatus(data, ownerProfile, ownerEpoch);
+              showToast('已恢复默认整理提示词');
+            }
+          } catch (err) {
+            if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+              showToast(err.message, true);
+            }
+          } finally {
+            releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+          }
+        });
+        $('btnClearApiKey').addEventListener('click', async () => {
+          if (!state.digestReady || state.digestBusy) return;
+          const ownerProfile = state.activeProfileId;
+          const ownerEpoch = state.profileEpoch;
+          const mutSeq = ++state.digestLoadSeq;
+          const busyToken = acquireDigestBusy();
+          try {
+            const data = await updateDigestSettings({
+              profile_id: ownerProfile,
+              clear_api_key: true,
+            });
+            if (ownerProfile !== state.activeProfileId || ownerEpoch !== state.profileEpoch) return;
+            if (mutSeq === state.digestLoadSeq) {
+              state.digestData = data;
+              releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+              renderDigestStatus(data, ownerProfile, ownerEpoch);
+              showToast('已清除当前角色的 API Key');
+            }
+          } catch (err) {
+            if (ownerProfile === state.activeProfileId && ownerEpoch === state.profileEpoch) {
+              showToast(err.message, true);
+            }
+          } finally {
+            releaseDigestBusy(busyToken, ownerProfile, ownerEpoch);
+          }
+        });
+        $('btnApproveAllCands').addEventListener('click', () => handleApproveDigestCand('__all__', state.activeProfileId, state.profileEpoch));
+        $('btnClearAllCands').addEventListener('click', () => handleDismissDigestCand('__all__', state.activeProfileId, state.profileEpoch));
+        $('btnRecopySubagentCmd').addEventListener('click', async () => {
+          const cur = state.lastSubagentCmd;
+          if (!cur || !cur.cmdText) return;
+          const isOwnerStillActive = () =>
+            cur.profileId === state.activeProfileId && cur.epoch === state.profileEpoch;
+          if (!isOwnerStillActive()) {
+            showToast('角色已切换，请重新生成当前角色的归档指令', true);
+            return;
+          }
+          if (cur.conversationId) {
+            await handleRunDigestNow(cur.conversationId, 'subagent', cur.profileId, cur.epoch);
+          } else {
+            const ok = await copyTextClientFallback(cur.cmdText, isOwnerStillActive);
+            if (!isOwnerStillActive()) return;
+            showToast(ok ? '已重新复制到剪贴板' : '请选中下方输入框按 Ctrl+C 复制', !ok);
+          }
+        });
+        $('digestSubagentCmdInput').addEventListener('focus', (e) => e.target.select());
+        $('btnCopyCompactNormal').addEventListener('click', () => handlePrepareCompact('normal'));
+        $('btnCopyCompactExtreme').addEventListener('click', () => handlePrepareCompact('extreme'));
+        $('btnRecopyCompactCmd').addEventListener('click', async () => {
+          const cur = state.lastCompactCmd;
+          if (!cur || !cur.cmdText) return;
+          const isOwnerStillActive = () =>
+            cur.profileId === state.activeProfileId && cur.epoch === state.profileEpoch;
+          if (!isOwnerStillActive()) {
+            showToast('角色已切换，请重新生成当前角色的压缩指令', true);
+            return;
+          }
+          await handlePrepareCompact(cur.mode || 'normal');
+        });
+        $('digestCompactCmdInput').addEventListener('focus', (e) => e.target.select());
       }
 
       window.addEventListener('message', (event) => {
@@ -1765,7 +3305,7 @@
         try {
           const initResult = await sendRpc('ui/initialize', {
             protocolVersion: PROTOCOL_VERSION,
-            appInfo: { name: 'persona-memory-console', version: '2.0.1' },
+            appInfo: { name: 'persona-memory-console', version: '2.2.1' },
             appCapabilities: {},
           });
           if (!initResult || typeof initResult !== 'object') {

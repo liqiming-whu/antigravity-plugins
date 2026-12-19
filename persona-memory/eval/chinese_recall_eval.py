@@ -12,7 +12,6 @@ Evaluates:
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import site
@@ -29,9 +28,6 @@ ROOT = Path(__file__).resolve().parent.parent
 VENV_SITE = ROOT / ".venv" / "Lib" / "site-packages"
 if VENV_SITE.is_dir():
     site.addsitedir(str(VENV_SITE))
-for _posix_site in glob.glob(str(ROOT / ".venv" / "lib" / "python*" / "site-packages")):
-    if Path(_posix_site).is_dir():
-        site.addsitedir(_posix_site)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -86,10 +82,10 @@ SYNTHETIC_MEMORIES: list[dict[str, Any]] = [
         "boot": False,
     },
     {
-        "key": "daily_cramps",
-        "name": "生理期畏寒与红糖姜茶习惯",
-        "content": "每月生理期前两天小腹发凉疼得厉害时，最管用的是灌满热水袋敷着，再喝一大杯温热红糖姜茶并歇着不熬夜。",
-        "when_to_read": "聊起小肚子发凉、经期疼痛难受、想喝暖饮或需要暂停工作歇一会儿时打开",
+        "key": "daily_cold_weather",
+        "name": "冬日畏寒与热红枣姜茶习惯",
+        "content": "降温或下雨天手脚冰凉胃里发冷时，最管用的是灌满热水袋抱在怀里，再喝一大杯温热红枣姜茶并早点歇着不熬夜。",
+        "when_to_read": "聊起降温手脚发凉、胃冷畏寒、想喝暖饮或需要暂停工作歇一会儿时打开",
         "kind": "relationship",
         "world": "daily",
         "importance": "high",
@@ -221,8 +217,8 @@ EVAL_QUERIES: list[dict[str, Any]] = [
     },
     {
         "category": "implicit_semantic",
-        "query": "小肚子凉凉的很不舒服想喝点暖胃的热饮歇着",
-        "expected": "daily_cramps",
+        "query": "降温了手脚冰凉胃里发冷想喝点暖胃的热饮歇着",
+        "expected": "daily_cold_weather",
         "mode": "hybrid",
         "world": None,
     },

@@ -1,10 +1,10 @@
-# Persona Memory v2.0 · 分角色本地离线长期记忆系统与侧边栏控制台
+# Persona Memory v2.2 · 分角色本地离线长期记忆系统与侧边栏控制台
 
-面向 **Google Antigravity Custom Agents** 的零外部上游依赖、本地优先（Local-First）分角色长期记忆引擎与原生侧边栏 MCP App 控制台。
+面向 **Google Antigravity Custom Agents** 的零外部上游依赖、本地优先（Local-First）分角色长期记忆引擎与原生侧边栏 MCP App 控制台（同时作为 [`../hajimi-memory`](../hajimi-memory) 哈基米专属记忆屋的共享存储内核）。
 
-> **v2.0 架构说明**：v2.0 已彻底去除外部上游依赖，全面升级为基于 Python 标准库 `sqlite3`（原生 **FTS5 中文 2-gram + ASCII 倒排索引**）与可选纯 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`）的自研原生存储内核，并内置 v1 → v2 无损自动迁移工具（`migrate-v1-to-v2`）。
+> **v2.2 架构说明**：基于 Python 标准库 `sqlite3`（原生 **FTS5 中文 2-gram + ASCII 倒排索引**）与可选纯 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`）自研原生存储内核，新增低延迟只读 IPC 主动线索召回（`shadow` / `inject`）、可选自动整理候选队列（`subagent` / 本机 Ollama / 外置 API）、单通道防漂移 MCP App 控制台 RPC 与精简 LLM 线缆载荷。
 >
-> **开源发布说明**：本目录为完整脱敏后的公开快照版（移除了个人角色设定与本机路径依赖），便于社区复用与参考；日常新特性与实验主要在作者私有环境迭代，后续按需同步公开版。
+> **开源发布说明**：本目录为完整脱敏后的公开版本（移除了个人角色设定与本机路径依赖），便于社区复用与参考。
 
 ---
 

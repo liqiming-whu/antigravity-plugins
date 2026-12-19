@@ -375,7 +375,7 @@ def _migrate_v1_to_v2_locked(
         else:
             skipped["orphan_transitions"] += 1
 
-    valid_snapshots: list[tuple[int, str, str, str | None, int, int, str]] = []
+    valid_snapshots: list[tuple[int, str, str, str | None, str | None, int, int, str]] = []
     seen_snap_keys: set[tuple[int, str]] = set()
     for sr in snap_rows:
         cid = int(sr["concept_id"])
@@ -384,14 +384,43 @@ def _migrate_v1_to_v2_locked(
             skipped["unsupported_snapshots"] += 1
             continue
         seen_snap_keys.add((cid, fld))
-        base_rev = expected_memories[cid]["revision"] if cid in expected_memories else 1
+        is_cr = int(sr["is_creation"])
+        cur_rev = expected_memories[cid]["revision"] if cid in expected_memories else 1
+        pending_val: str | None = None
+        if cid in expected_memories:
+            live_field_val = (
+                expected_memories[cid]["content"]
+                if fld == "content"
+                else expected_memories[cid]["cue_text"]
+            )
+            if is_cr:
+                # Match native_store.init_schema() conservative trust boundary:
+                # only a pure rev-1 creation with zero subsequent edits stays `is_creation = 1`.
+                if cur_rev == 1:
+                    base_rev = 1
+                    pending_val = live_field_val
+                else:
+                    is_cr = 0
+                    base_rev = 1
+                    pending_val = "\x00__LEGACY_UNVERIFIED__"
+            else:
+                # Only rev == 2 proves exactly one post-creation edit occurred with zero subsequent revisions.
+                if cur_rev == 2:
+                    base_rev = 1
+                    pending_val = live_field_val
+                else:
+                    base_rev = max(1, cur_rev - 1)
+                    pending_val = "\x00__LEGACY_UNVERIFIED__"
+        else:
+            base_rev = cur_rev if is_cr else max(1, cur_rev - 1)
         valid_snapshots.append(
             (
                 cid,
                 str(sr["concept_name"]),
                 fld,
                 sr["original_value"],
-                int(sr["is_creation"]),
+                pending_val,
+                is_cr,
                 base_rev,
                 str(sr["created_at"] or now),
             )
@@ -497,12 +526,12 @@ def _migrate_v1_to_v2_locked(
                         (from_id, to_id, weight, ts),
                     )
 
-                for cid, cname, fld, orig_val, is_cr, base_rev, cts in valid_snapshots:
+                for cid, cname, fld, orig_val, pend_val, is_cr, base_rev, cts in valid_snapshots:
                     dst_conn.execute(
                         "INSERT INTO memory_snapshots "
-                        "(memory_id, memory_name, field, original_value, is_creation, base_revision, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (cid, cname, fld, orig_val, is_cr, base_rev, cts),
+                        "(memory_id, memory_name, field, original_value, pending_value, is_creation, base_revision, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (cid, cname, fld, orig_val, pend_val, is_cr, base_rev, cts),
                     )
 
                 for ikey, cid, cts in valid_idem:

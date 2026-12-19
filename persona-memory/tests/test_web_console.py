@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import os
 import sqlite3
 import tempfile
@@ -136,7 +137,11 @@ class WebConsoleTestSuite(unittest.TestCase):
         self.assertEqual(cross_site.status_code, 403)
 
     def test_multi_persona_isolation_graph_and_zero_egress(self) -> None:
-        with mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network):
+        with (
+            mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network),
+            mock.patch.object(http.client.HTTPConnection, "request", side_effect=_forbid_network),
+            mock.patch.object(http.client.HTTPSConnection, "request", side_effect=_forbid_network),
+        ):
             csrf = self._login()
             hdrs = {"X-CSRF-Token": csrf}
 
@@ -190,7 +195,11 @@ class WebConsoleTestSuite(unittest.TestCase):
             self.assertEqual({p["profile_id"] for p in profs}, {"alpha", "beta"})
 
     def test_conflict_scan_reviews_revision_guard_purge_and_backup_restore(self) -> None:
-        with mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network):
+        with (
+            mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network),
+            mock.patch.object(http.client.HTTPConnection, "request", side_effect=_forbid_network),
+            mock.patch.object(http.client.HTTPSConnection, "request", side_effect=_forbid_network),
+        ):
             csrf = self._login()
             hdrs = {"X-CSRF-Token": csrf}
 
@@ -362,6 +371,156 @@ class WebConsoleTestSuite(unittest.TestCase):
         self.assertIs(ba.embedder, bb.embedder)
         self.assertNotEqual(ba.profile.db_path, bb.profile.db_path)
         self.assertIsNot(ba._lock, bb._lock)
+
+    def test_v221_digest_routes_auth_strict_validation_and_error_codes(self) -> None:
+        # Unauthenticated digest routes blocked
+        self.assertEqual(self.client.get("/ai/alpha/api/digest").status_code, 401)
+        csrf = self._login()
+        hdrs = {"X-CSRF-Token": csrf}
+
+        # Missing CSRF blocked
+        self.assertEqual(self.client.post("/ai/alpha/api/digest/config", json={"mode": "off"}).status_code, 403)
+
+        # badge_only lightweight endpoint
+        badge = self.client.get("/ai/alpha/api/digest?badge_only=true")
+        self.assertEqual(badge.status_code, 200)
+        self.assertEqual(badge.json()["mode"], "off")
+        self.assertTrue(badge.json()["persona_can_review_candidates"])
+        self.assertNotIn("sessions", badge.json())
+
+        # Strict validation rejects string bools, extra fields, transcript_path spoofing, invalid executor, >4000 prompt
+        self.assertEqual(
+            self.client.post("/ai/alpha/api/digest/config", headers=hdrs, json={"auto_apply": "false"}).status_code,
+            422,
+        )
+        for bad in ("true", 1, None):
+            self.assertEqual(
+                self.client.post(
+                    "/ai/alpha/api/digest/config",
+                    headers=hdrs,
+                    json={"persona_can_review_candidates": bad},
+                ).status_code,
+                422,
+            )
+        r_rev_off = self.client.post(
+            "/ai/alpha/api/digest/config",
+            headers=hdrs,
+            json={"persona_can_review_candidates": False},
+        )
+        self.assertEqual(r_rev_off.status_code, 200)
+        self.assertFalse(r_rev_off.json()["config"]["persona_can_review_candidates"])
+        reset = self.client.post("/ai/alpha/api/digest/config", headers=hdrs, json={"reset_custom_prompt": True})
+        self.assertFalse(reset.json()["config"]["persona_can_review_candidates"])
+        self.assertFalse(self.client.get("/ai/alpha/api/digest?badge_only=true").json()["persona_can_review_candidates"])
+        self.assertEqual(
+            self.client.post(
+                "/ai/alpha/api/digest/config",
+                headers=hdrs,
+                json={"persona_can_review_candidates": True},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post("/ai/alpha/api/digest/config", headers=hdrs, json={"custom_prompt": "x" * 4001}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/ai/alpha/api/digest/run",
+                headers=hdrs,
+                json={"executor": "external_api", "transcript_path": "C:/evil/transcript.jsonl"},
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.post("/ai/alpha/api/digest/run", headers=hdrs, json={"executor": "bogus"}).status_code,
+            422,
+        )
+
+        # mode=off skips cleanly without outbound HTTP (covers both urllib & http.client)
+        with (
+            mock.patch.object(urllib.request, "urlopen", side_effect=_forbid_network),
+            mock.patch.object(http.client.HTTPConnection, "request", side_effect=_forbid_network),
+            mock.patch.object(http.client.HTTPSConnection, "request", side_effect=_forbid_network),
+        ):
+            r_off = self.client.post("/ai/alpha/api/digest/run", headers=hdrs, json={"executor": "external_api"})
+            self.assertEqual(r_off.status_code, 200)
+            self.assertTrue(r_off.json().get("skipped"))
+            self.assertEqual(r_off.json().get("reason"), "digest_mode_is_off")
+
+        # Simultaneous clear_api_key + api_key -> 400
+        self.assertEqual(
+            self.client.post(
+                "/ai/alpha/api/digest/config",
+                headers=hdrs,
+                json={"clear_api_key": True, "api_key": "sk-contradict"},
+            ).status_code,
+            400,
+        )
+
+        # /api/digest/test parity: SSRF URL -> 400
+        r_ssrf = self.client.post(
+            "/ai/alpha/api/digest/test",
+            headers=hdrs,
+            json={"api_base_url": "http://169.254.169.254/latest/meta-data"},
+        )
+        self.assertEqual(r_ssrf.status_code, 400)
+
+        # Failed candidate approval returns HTTP 409; partial batch approval returns HTTP 207!
+        br_a = self.app.state.console_state.get_bridge("alpha")
+        prof_a = br_a.profile
+        prof_a.state_dir.mkdir(parents=True, exist_ok=True)
+        prof_a.digest_candidates_path.write_text(
+            '[{"candidate_id":"cand_bad_409","op":"revise","target_id":999999,"expected_revision":1,"append":"missing target","db_instance_id":"'
+            + br_a.get_db_instance_id()
+            + '"}]',
+            encoding="utf-8",
+        )
+        r_409 = self.client.post(
+            "/ai/alpha/api/digest/candidates/approve",
+            headers=hdrs,
+            json={"candidate_id": "cand_bad_409"},
+        )
+        self.assertEqual(r_409.status_code, 409)
+        self.assertEqual(r_409.json()["failed_count"], 1)
+
+        # Partial batch approval (1 valid create + 1 bad revise) -> HTTP 207 Multi-Status
+        import json as _json
+
+        prof_a.digest_candidates_path.write_text(
+            _json.dumps(
+                [
+                    {
+                        "candidate_id": "cand_ok_207",
+                        "op": "create",
+                        "name": "部分审批成功条目",
+                        "content": "这条应该能正常批准入库，测试 207 部分成功状态码。",
+                        "when_to_read": "部分审批测试",
+                        "kind": "episode",
+                        "world": "daily",
+                        "db_instance_id": br_a.get_db_instance_id(),
+                    },
+                    {
+                        "candidate_id": "cand_bad_207",
+                        "op": "revise",
+                        "target_id": 999999,
+                        "expected_revision": 1,
+                        "append": "missing target",
+                        "db_instance_id": br_a.get_db_instance_id(),
+                    },
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        r_207 = self.client.post(
+            "/ai/alpha/api/digest/candidates/approve",
+            headers=hdrs,
+            json={"candidate_id": "__all__"},
+        )
+        self.assertEqual(r_207.status_code, 207)
+        self.assertEqual(r_207.json()["approved_count"], 1)
+        self.assertEqual(r_207.json()["failed_count"], 1)
 
 
 if __name__ == "__main__":

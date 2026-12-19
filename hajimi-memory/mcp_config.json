@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "memory": {
+      "command": "python",
+      "args": ["${PLUGIN_ROOT}/server/run_hajimi_mcp.py"],
+      "env": {
+        "HAJIMI_MEMORY_HOME": "${PLUGIN_DATA}",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

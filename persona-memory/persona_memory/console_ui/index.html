@@ -13,7 +13,7 @@
         <span class="brand-dot" aria-hidden="true"></span>
         <div>
           <h1>Persona Memory 控制台</h1>
-          <p class="subtitle">仅本机回环 · 严格离线零外发 · 角色物理隔离</p>
+          <p class="subtitle">仅本机回环 · 默认离线（外接副模型整理需手动开启）· 角色物理隔离</p>
         </div>
       </div>
 
@@ -23,6 +23,7 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="btnPrivacyShield" class="btn btn-ghost" type="button" title="一键隐藏所有 private 私密记忆">🛡 私密可见</button>
         <button id="btnNewMemory" class="btn btn-primary" type="button">+ 新建记忆</button>
         <button id="btnRefresh" class="btn btn-ghost" type="button">刷新</button>
         <button id="btnTheme" class="btn btn-ghost" type="button">浅色</button>
@@ -58,6 +59,7 @@
       <button class="tab-btn" data-tab="reviews" type="button">待审核快照 <span id="badgeReviews" class="pill-badge hidden">0</span></button>
       <button class="tab-btn" data-tab="conflicts" type="button">冲突与体检</button>
       <button class="tab-btn" data-tab="backups" type="button">备份与恢复</button>
+      <button class="tab-btn" data-tab="settings" type="button">主动召回设置 <span id="badgeProactiveMode" class="pill-badge hidden">OFF</span></button>
     </nav>
 
     <main class="workspace">
@@ -164,6 +166,64 @@
             <button id="btnCreateBackup" class="btn btn-primary" type="button">立即备份当前角色库</button>
           </div>
           <div id="backupList" class="card-stack"></div>
+        </section>
+
+        <!-- Tab 6: Proactive Cue-Card & Shadow Mode Settings -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="panel-header">
+            <div>
+              <h2>主动线索卡 &amp; 影子模式（v2.1 · 分角色独立）</h2>
+              <p class="muted">复用当前角色常驻 MCP 的只读本地 IPC，超时自动静默跳过，绝不阻断正常对话。</p>
+            </div>
+            <div class="filters">
+              <span id="ipcStatusBadge" class="tag-chip">IPC 检测中…</span>
+              <button id="btnReloadSettings" class="btn btn-ghost" type="button">刷新状态</button>
+            </div>
+          </div>
+          <article class="info-card">
+            <h3 class="card-title">当前角色运行模式</h3>
+            <p class="muted">推荐先开「影子观测 (shadow)」跑几天观察命中率与延迟，满意后再切到「主动注入 (inject)」。</p>
+            <div class="mode-segmented" role="radiogroup" aria-label="主动召回模式">
+              <button id="modeBtnOff" class="mode-btn" data-mode="off" type="button">
+                <strong>关闭 (off · 默认)</strong>
+                <span>普通轮次零 IPC、零额外延迟。</span>
+              </button>
+              <button id="modeBtnShadow" class="mode-btn" data-mode="shadow" type="button">
+                <strong>影子观测 (shadow)</strong>
+                <span>实测命中与耗时，只记脱敏计数，绝不注入对话。</span>
+              </button>
+              <button id="modeBtnInject" class="mode-btn" data-mode="inject" type="button">
+                <strong>主动注入 (inject)</strong>
+                <span>高置信命中时追加 0–2 张轻量线索卡。</span>
+              </button>
+            </div>
+            <form id="proactiveSettingsForm">
+              <div class="settings-grid">
+                <label><span>综合得分门槛 (min_score)</span><input id="proMinScore" type="number" min="0.25" max="0.95" step="0.01" value="0.48" /></label>
+                <label><span>语义相似度门槛 (min_semantic)</span><input id="proMinSemantic" type="number" min="0.20" max="0.95" step="0.01" value="0.43" /></label>
+                <label><span>单轮最多卡片 (max_cards)</span><select id="proMaxCards"><option value="1">1 张</option><option value="2" selected>2 张</option></select></label>
+                <label><span>检索预算 (budget_ms)</span><input id="proBudgetMs" type="number" min="40" max="200" step="10" value="120" /></label>
+                <label><span>硬超时截止 (hard_timeout_ms)</span><input id="proHardTimeoutMs" type="number" min="60" max="250" step="10" value="200" /></label>
+                <label><span>默认限定分区 (default_world)</span><input id="proDefaultWorld" type="text" placeholder="留空不限，如 daily" /></label>
+              </div>
+              <div class="filters">
+                <label class="checkbox-label"><input id="proAllowPrivate" type="checkbox" /><span>允许主动推荐 kind=private 私密条目（默认关闭）</span></label>
+                <button class="btn btn-primary" type="submit">保存当前角色设置</button>
+              </div>
+            </form>
+          </article>
+          <article class="info-card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">影子模式观测统计（脱敏聚合 · 零原文落盘）</h3>
+                <p class="muted">仅统计轮次、命中 ID、得分与耗时分布，绝不记录用户原话或记忆正文。</p>
+              </div>
+              <button id="btnResetShadowStats" class="btn btn-ghost btn-sm" type="button">重置统计</button>
+            </div>
+            <div id="shadowMetricsGrid" class="shadow-metrics"></div>
+            <div id="shadowSkipReasons" class="meta-chips"></div>
+            <div id="shadowRecentList" class="card-stack"></div>
+          </article>
         </section>
       </div>
 
