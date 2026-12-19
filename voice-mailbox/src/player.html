@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>留声匣 · 语音卡片</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: var(--color-background-secondary, #f7f8f4);
+    --paper: var(--color-background-primary, #ffffff);
+    --tint: var(--color-background-tertiary, #dff0e8);
+    --ink: var(--color-text-primary, #1f3731);
+    --muted: var(--color-text-secondary, #62736b);
+    --rule: var(--color-border-primary, rgba(31, 55, 49, 0.14));
+    --accent: #1b6759;
+    --strong: #124f44;
+    --gold: #c66f2b;
+    --danger: var(--color-text-danger, #b83a28);
+    --font: var(--font-sans, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+  }
+  html[data-theme="dark"] {
+    --bg: var(--color-background-secondary, #1a2426);
+    --paper: var(--color-background-primary, #212e30);
+    --tint: rgba(142, 214, 190, 0.14);
+    --ink: var(--color-text-primary, #eef3ef);
+    --muted: var(--color-text-secondary, #9db2ad);
+    --rule: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+    --accent: #7fd1b6;
+    --strong: #a2e4cf;
+    --gold: #f0b764;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 13px/1.5 var(--font);
+    overflow: hidden;
+  }
+  [hidden] { display: none !important; }
+  .card {
+    width: 100%;
+    max-width: 560px;
+    border-radius: 14px;
+    background: var(--bg);
+    border: 1px solid var(--rule);
+    padding: 13px 15px 12px;
+  }
+  .head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    justify-content: space-between;
+  }
+  .title-wrap { min-width: 0; flex: 1; }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--tint);
+    color: var(--strong);
+  }
+  .pill.muted {
+    background: transparent;
+    border: 1px solid var(--rule);
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 650;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
+    transition: background 0.15s, color 0.15s, opacity 0.15s;
+  }
+  button:hover:not(:disabled) { background: rgba(127, 127, 127, 0.12); }
+  button:disabled { opacity: 0.42; cursor: default; }
+  svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .faved { color: var(--gold); }
+  .faved svg { fill: var(--gold); }
+  .player-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    margin-top: 11px;
+  }
+  #playBtn {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--paper);
+    flex-shrink: 0;
+    padding: 0;
+  }
+  #playBtn:hover:not(:disabled) { background: var(--strong); }
+  #playBtn svg { width: 19px; height: 19px; }
+  .wave-col { flex: 1; min-width: 0; }
+  .seek {
+    position: relative;
+    height: 36px;
+    border-radius: 6px;
+  }
+  #wave {
+    display: block;
+    width: 100%;
+    height: 36px;
+  }
+  #seek {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .meta-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .mini-ctrls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .chip-btn {
+    padding: 2px 7px;
+    font-size: 11.5px;
+    color: var(--muted);
+    border-radius: 6px;
+  }
+  .chip-btn[aria-pressed="true"] {
+    background: var(--tint);
+    color: var(--strong);
+    font-weight: 600;
+  }
+  .play-warn {
+    margin-top: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--rule);
+    color: var(--danger);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .transcript-box {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--rule);
+  }
+  .transcript-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .link-btn {
+    padding: 2px 6px;
+    font-size: 11.5px;
+    color: var(--accent);
+  }
+  .transcript-text {
+    margin: 6px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+    font-size: 12.5px;
+    line-height: 1.7;
+    max-height: 180px;
+    overflow: auto;
+  }
+  .state-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 2px;
+    color: var(--muted);
+  }
+  .spinner {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid var(--rule);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+    flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error-text {
+    color: var(--danger);
+    font-size: 12.5px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 4px 0;
+  }
+</style>
+</head>
+<body>
+<div class="card" id="root">
+  <div id="loadingBox" class="state-box">
+    <div class="spinner"></div>
+    <span id="loadingMsg">正在准备语音卡片…</span>
+  </div>
+  <div id="errorBox" class="error-text" hidden></div>
+  <div id="playerBox" hidden>
+    <div class="head">
+      <div class="title-wrap">
+        <div class="badges" id="badges"></div>
+        <h2 class="title" id="title"></h2>
+      </div>
+      <div class="head-actions">
+        <button id="starBtn" title="收藏" aria-label="切换收藏" aria-pressed="false"></button>
+        <button id="downloadBtn" title="下载音频" aria-label="下载音频"></button>
+      </div>
+    </div>
+    <div class="player-row">
+      <button id="playBtn" aria-label="播放"></button>
+      <div class="wave-col">
+        <div class="seek">
+          <canvas id="wave" aria-hidden="true"></canvas>
+          <input id="seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+        </div>
+        <div class="meta-line">
+          <span><time id="elapsed">00:00</time> / <time id="duration">00:00</time></span>
+          <div class="mini-ctrls">
+            <button id="backBtn" class="chip-btn" title="后退 15 秒">-15s</button>
+            <button id="fwdBtn" class="chip-btn" title="前进 15 秒">+15s</button>
+            <button id="rateBtn" class="chip-btn" title="切换语速">1×</button>
+            <button id="loopBtn" class="chip-btn" aria-pressed="false" title="单条循环">循环</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="playWarn" class="play-warn" hidden></div>
+    <div class="transcript-box" id="transcriptBox" hidden>
+      <div class="transcript-bar">
+        <button id="toggleTextBtn" class="link-btn" aria-expanded="true">收起文字稿</button>
+        <button id="tagsBtn" class="link-btn" hidden>显示语气标签</button>
+      </div>
+      <p id="transcriptText" class="transcript-text"></p>
+    </div>
+    <audio id="audio" preload="metadata"></audio>
+  </div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const PROTOCOL_VERSION = '2026-01-26';
+  const RPC_TIMEOUT_MS = 30000;
+  const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+  const MAX_WAVE_BYTES = 12 * 1024 * 1024;
+  const MAX_WAVE_SECONDS = 600;
+  const MAX_AUDIO_CHUNKS = 32;
+
+  const $ = (id) => document.getElementById(id);
+  const rootEl = $('root');
+  const audio = $('audio');
+  const canvas = $('wave');
+
+  const ICONS = {
+    play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8a.8.8 0 011.2-.7l11.3 7.2a.8.8 0 010 1.4L8.2 20a.8.8 0 01-1.2-.7z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h3.2v14H6zm8.8 0H18v14h-3.2z"/></svg>',
+    star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l3 6.1 6.8 1-4.9 4.8 1.2 6.8-6.1-3.3-6.1 3.3 1.2-6.8-4.9-4.8 6.8-1z"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>',
+  };
+  const PROVIDERS = {
+    elevenlabs: 'ElevenLabs',
+    minimax: 'MiniMax',
+    qwen: '通义千问',
+    moss: 'MOSS',
+    compatible: 'OpenAI 兼容',
+    custom: '自定义 HTTP',
+    local: '本地导入',
+  };
+  const cleanTags = (t) =>
+    String(t || '')
+      .replace(
+        /\[(?:whisper(?:s|ing)?|laugh(?:s|ing)?(?: softly)?|sigh(?:s|ing)?|softly|angry|playful|tired|slowly|chuckles|excited|sad|pause(?: [0-9.]+s)?)\]|\((?:laughs|chuckle|sighs|breath|inhale|exhale|gasps|humming|sniffs|coughs|clear-throat|pant|groans|snorts|burps|lip-smacking|hissing|emm|sneezes)\)/gi,
+        '',
+      )
+      .trim();
+  const fmt = (n) => String(Math.floor(n)).padStart(2, '0');
+  const clock = (s) => (Number.isFinite(s) && s >= 0 ? fmt(s / 60) + ':' + fmt(s % 60) : '--:--');
+
+  $('playBtn').innerHTML = ICONS.play;
+  $('starBtn').innerHTML = ICONS.star;
+  $('downloadBtn').innerHTML = ICONS.download;
+
+  let nextId = 1;
+  let trustedOrigin = null;
+  let initReqId = null;
+  const pending = new Map();
+  let current = null;
+  let blobUrl = null;
+  let peaks = [];
+  let rate = 1;
+  let showTags = false;
+  let textOpen = true;
+  let decoder = null;
+  let loadSeq = 0;
+  let lastHeight = 0;
+  let sizeRaf = false;
+
+  function post(msg) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, trustedOrigin || '*');
+    }
+  }
+  function sendNotify(method, params) {
+    post({ jsonrpc: '2.0', method, params: params ?? {} });
+  }
+  function sendReq(method, params, timeoutMs = RPC_TIMEOUT_MS) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('与宿主通信超时'));
+      }, timeoutMs);
+      pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      if (method === 'ui/initialize') initReqId = id;
+      post({ jsonrpc: '2.0', id, method, params: params ?? {} });
+    });
+  }
+  async function rpc(action, payload = {}) {
+    const res = await sendReq('tools/call', {
+      name: 'voice_app_rpc',
+      arguments: { action, payload },
+    });
+    if (res && res.isError) {
+      throw new Error(res.content?.[0]?.text || '加载失败');
+    }
+    return res?.structuredContent;
+  }
+
+  function resetAudio() {
+    loadSeq++;
+    try {
+      audio.pause();
+    } catch {}
+    if (blobUrl) {
+      URL.revokeObjectURL(blobUrl);
+      blobUrl = null;
+    }
+    audio.removeAttribute('src');
+    try {
+      audio.load();
+    } catch {}
+    peaks = [];
+    $('playBtn').innerHTML = ICONS.play;
+    $('playBtn').disabled = true;
+    $('downloadBtn').disabled = true;
+    $('playWarn').hidden = true;
+    $('playWarn').textContent = '';
+  }
+
+  function showPlayWarn(msg) {
+    $('playWarn').textContent = msg;
+    $('playWarn').hidden = !msg;
+    reportSize();
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme === 'dark' || ctx.theme === 'light') {
+      document.documentElement.setAttribute('data-theme', ctx.theme);
+    }
+    const vars = ctx.styles?.variables;
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        if (typeof k === 'string' && k.startsWith('--') && typeof v === 'string') {
+          document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+    draw();
+  }
+
+  function reportSize() {
+    if (sizeRaf) return;
+    sizeRaf = true;
+    requestAnimationFrame(() => {
+      sizeRaf = false;
+      const rect = rootEl.getBoundingClientRect();
+      const height = Math.max(76, Math.ceil(rect.height) + 2);
+      const width = Math.ceil(rect.width);
+      if (Math.abs(height - lastHeight) >= 2) {
+        lastHeight = height;
+        sendNotify('ui/notifications/size-changed', { width, height });
+      }
+    });
+  }
+
+  function showLoading(msg) {
+    resetAudio();
+    current = null;
+    $('loadingMsg').textContent = msg;
+    $('loadingBox').hidden = false;
+    $('errorBox').hidden = true;
+    $('playerBox').hidden = true;
+    reportSize();
+  }
+
+  function showError(msg) {
+    resetAudio();
+    current = null;
+    $('errorBox').textContent = msg;
+    $('loadingBox').hidden = true;
+    $('errorBox').hidden = false;
+    $('playerBox').hidden = true;
+    reportSize();
+  }
+
+  function draw() {
+    if ($('playerBox').hidden) return;
+    const t = audio.currentTime || 0;
+    const d = Number.isFinite(audio.duration) ? audio.duration : current?.seconds;
+    $('elapsed').textContent = clock(t);
+    $('duration').textContent = clock(d);
+    const progress = d ? Math.min(1, t / d) : 0;
+    $('seek').value = String(Math.round(progress * 1000));
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const ctx = canvas.getContext('2d');
+    const css = getComputedStyle(document.documentElement);
+    const accent = css.getPropertyValue('--accent').trim() || '#1b6759';
+    const muted = css.getPropertyValue('--muted').trim() || '#62736b';
+    ctx.scale(dpr, dpr);
+    const bars = Math.max(16, Math.floor(w / 5));
+    for (let i = 0; i < bars; i++) {
+      const amp = peaks.length ? peaks[Math.floor((i * peaks.length) / bars)] : 0.12;
+      const bh = 3 + amp * (h - 6);
+      const played = i / bars < progress;
+      ctx.fillStyle = played ? accent : muted;
+      ctx.globalAlpha = played ? 1 : 0.38;
+      ctx.beginPath();
+      ctx.roundRect((i * w) / bars, (h - bh) / 2, 3, bh, 1.5);
+      ctx.fill();
+    }
+  }
+
+  async function decodeWave(blob, seq) {
+    if (blob.size > MAX_WAVE_BYTES || (current?.seconds && current.seconds > MAX_WAVE_SECONDS)) return;
+    try {
+      decoder ??= new AudioContext();
+      const buf = await decoder.decodeAudioData(await blob.arrayBuffer());
+      if (seq !== loadSeq) return;
+      const pcm = buf.getChannelData(0);
+      let max = 0.0001;
+      const raw = Array.from({ length: 120 }, (_, idx) => {
+        const start = Math.floor((idx * pcm.length) / 120);
+        const end = Math.floor(((idx + 1) * pcm.length) / 120);
+        let peak = 0;
+        const step = Math.max(1, Math.floor((end - start) / 1200));
+        for (let i = start; i < end; i += step) peak = Math.max(peak, Math.abs(pcm[i]));
+        max = Math.max(max, peak);
+        return peak;
+      });
+      if (seq !== loadSeq) return;
+      peaks = raw.map((x) => Math.pow(x / max, 0.65));
+      draw();
+    } catch {
+      // Fallback flat waveform if codec unsupported by Web Audio
+    }
+  }
+
+  function renderTranscript() {
+    if (!current || !current.transcript) {
+      $('transcriptBox').hidden = true;
+      reportSize();
+      return;
+    }
+    $('transcriptBox').hidden = false;
+    const stripped = cleanTags(current.transcript);
+    const hasTags = stripped !== current.transcript;
+    $('tagsBtn').hidden = !hasTags;
+    $('tagsBtn').textContent = showTags ? '隐藏语气标签' : '显示语气标签';
+    $('toggleTextBtn').setAttribute('aria-expanded', String(textOpen));
+    $('toggleTextBtn').textContent = textOpen ? '收起文字稿' : '展开文字稿';
+    $('transcriptText').hidden = !textOpen;
+    $('transcriptText').textContent = showTags ? current.transcript : stripped || current.transcript;
+    reportSize();
+  }
+
+  function renderMeta() {
+    if (!current) return;
+    const badges = $('badges');
+    badges.innerHTML = '';
+    const addPill = (text, muted = false) => {
+      const s = document.createElement('span');
+      s.className = muted ? 'pill muted' : 'pill';
+      s.textContent = text;
+      badges.append(s);
+    };
+    addPill(current.characterName || current.character || '默认角色');
+    addPill(PROVIDERS[current.provider] || current.provider || '语音', true);
+    if (current.reused) addPill('复用缓存', true);
+    $('title').textContent = current.title || '语音消息';
+    $('starBtn').classList.toggle('faved', !!current.favorite);
+    $('starBtn').setAttribute('aria-pressed', String(!!current.favorite));
+    renderTranscript();
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr;
+  }
+
+  async function loadAudio(id, seq) {
+    const parts = [];
+    let offset = 0;
+    let totalReceived = 0;
+    let mimeType = '';
+    for (let chunkNo = 0; chunkNo < MAX_AUDIO_CHUNKS; chunkNo++) {
+      const res = await rpc('get_audio', { id, offset });
+      if (seq !== loadSeq) return;
+      if (!res || res.id !== id || typeof res.base64 !== 'string') {
+        throw new Error('服务端返回了不匹配的音频分片');
+      }
+      if (!mimeType) mimeType = res.mimeType || 'audio/mpeg';
+      else if (res.mimeType && res.mimeType !== mimeType) throw new Error('音频分片类型不一致');
+      const bytes = base64ToBytes(res.base64);
+      totalReceived += bytes.length;
+      if (totalReceived > MAX_AUDIO_BYTES) throw new Error('音频大小超出 32 MiB 上限');
+      parts.push(bytes);
+      if (res.done) break;
+      if (!Number.isSafeInteger(res.nextOffset) || res.nextOffset <= offset) {
+        throw new Error('音频分片读取进度异常');
+      }
+      offset = res.nextOffset;
+      if (chunkNo === MAX_AUDIO_CHUNKS - 1) throw new Error('音频分片数量超出上限');
+    }
+    if (seq !== loadSeq) return;
+    const blob = new Blob(parts, { type: mimeType || 'audio/mpeg' });
+    const nextUrl = URL.createObjectURL(blob);
+    if (seq !== loadSeq) {
+      URL.revokeObjectURL(nextUrl);
+      return;
+    }
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = nextUrl;
+    audio.src = blobUrl;
+    audio.playbackRate = rate;
+    $('playBtn').disabled = false;
+    $('downloadBtn').disabled = false;
+    decodeWave(blob, seq);
+    draw();
+  }
+
+  async function handleToolResult(result) {
+    if (!result) return;
+    if (result.isError) {
+      showError(result.content?.[0]?.text || '语音合成失败');
+      return;
+    }
+    const sc = result.structuredContent;
+    if (!sc || !sc.id) {
+      showError('未收到可播放的语音记录。');
+      return;
+    }
+    resetAudio();
+    const seq = loadSeq;
+    current = { ...sc };
+    showTags = false;
+    textOpen = true;
+    $('loadingBox').hidden = true;
+    $('errorBox').hidden = true;
+    $('playerBox').hidden = false;
+    renderMeta();
+    draw();
+    reportSize();
+    try {
+      await loadAudio(sc.id, seq);
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      showPlayWarn('音频加载失败：' + (err?.message || String(err)) + '。请在左侧「留声匣」或本机浏览器中收听。');
+    }
+  }
+
+  $('playBtn').addEventListener('click', async () => {
+    if (!blobUrl) return;
+    showPlayWarn('');
+    try {
+      if (audio.paused) await audio.play();
+      else audio.pause();
+    } catch {
+      showPlayWarn('当前内嵌视图无法直接播放此格式，可点右上角下载或打开左侧「留声匣」收听。');
+    }
+  });
+  audio.addEventListener('error', () => {
+    if (blobUrl) {
+      showPlayWarn('媒体解码受限或格式不支持，可点右上角下载或在外部浏览器打开留声匣收听。');
+    }
+  });
+  window.addEventListener('securitypolicyviolation', () => {
+    if (!$('playerBox').hidden) {
+      showPlayWarn('当前宿主策略限制了内嵌媒体播放，可打开左侧「留声匣」或通过 CLI 浏览器回听。');
+    }
+  });
+  $('backBtn').addEventListener('click', () => {
+    audio.currentTime = Math.max(0, (audio.currentTime || 0) - 15);
+  });
+  $('fwdBtn').addEventListener('click', () => {
+    if (Number.isFinite(audio.duration)) {
+      audio.currentTime = Math.min(audio.duration, (audio.currentTime || 0) + 15);
+    }
+  });
+  $('rateBtn').addEventListener('click', () => {
+    const speeds = [1, 1.25, 1.5, 2, 0.75];
+    rate = speeds[(speeds.indexOf(rate) + 1) % speeds.length];
+    audio.playbackRate = rate;
+    $('rateBtn').textContent = rate + '×';
+  });
+  $('loopBtn').addEventListener('click', () => {
+    audio.loop = !audio.loop;
+    $('loopBtn').setAttribute('aria-pressed', String(audio.loop));
+  });
+  $('seek').addEventListener('input', (e) => {
+    if (Number.isFinite(audio.duration)) {
+      audio.currentTime = (audio.duration * Number(e.target.value)) / 1000;
+    }
+  });
+  $('toggleTextBtn').addEventListener('click', () => {
+    textOpen = !textOpen;
+    renderTranscript();
+  });
+  $('tagsBtn').addEventListener('click', () => {
+    showTags = !showTags;
+    renderTranscript();
+  });
+  $('starBtn').addEventListener('click', async () => {
+    if (!current) return;
+    const seq = loadSeq;
+    const targetId = current.id;
+    const nextFav = !current.favorite;
+    $('starBtn').disabled = true;
+    try {
+      const updated = await rpc('edit_note', { id: targetId, favorite: nextFav });
+      if (seq === loadSeq && current && current.id === targetId && updated) {
+        current.favorite = !!updated.favorite;
+        renderMeta();
+      }
+    } catch {
+      // Ignore transient UI star errors
+    } finally {
+      if (seq === loadSeq) $('starBtn').disabled = false;
+    }
+  });
+  $('downloadBtn').addEventListener('click', () => {
+    if (!blobUrl || !current) return;
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = (current.title || 'voice').replace(/[\\/:*?"<>|]/g, '-') + '.' + (current.ext || 'mp3');
+    a.click();
+  });
+
+  for (const ev of ['loadedmetadata', 'timeupdate', 'durationchange', 'ended']) {
+    audio.addEventListener(ev, draw);
+  }
+  for (const ev of ['play', 'pause']) {
+    audio.addEventListener(ev, () => {
+      $('playBtn').innerHTML = audio.paused ? ICONS.play : ICONS.pause;
+      $('playBtn').setAttribute('aria-label', audio.paused ? '播放' : '暂停');
+      draw();
+    });
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    if (trustedOrigin && event.origin !== trustedOrigin) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+    if (msg.id !== undefined && !msg.method) {
+      if (msg.id === initReqId && !trustedOrigin && event.origin && event.origin !== 'null') {
+        trustedOrigin = event.origin;
+      }
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else entry.resolve(msg.result);
+      return;
+    }
+    if (msg.id !== undefined && msg.method) {
+      if (msg.method === 'ping') {
+        post({ jsonrpc: '2.0', id: msg.id, result: {} });
+      } else if (msg.method === 'ui/resource-teardown') {
+        resetAudio();
+        post({ jsonrpc: '2.0', id: msg.id, result: {} });
+      } else {
+        post({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+      }
+      return;
+    }
+    if (msg.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-input') {
+      const ch = msg.params?.arguments?.character;
+      showLoading(ch ? `正在为「${ch}」合成语音…` : '正在合成语音…');
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      handleToolResult(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-cancelled') {
+      showError('本次语音合成已取消。');
+    }
+  });
+
+  window.addEventListener('pagehide', resetAudio);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      draw();
+      reportSize();
+    }).observe(rootEl);
+  }
+
+  (async () => {
+    try {
+      const init = await sendReq('ui/initialize', {
+        appInfo: { name: 'voice-mailbox-player', version: '1.0.0' },
+        appCapabilities: {},
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      if (init?.hostContext) applyHostContext(init.hostContext);
+      sendNotify('ui/notifications/initialized', {});
+      reportSize();
+    } catch (err) {
+      showError('语音卡片初始化失败：' + (err?.message || String(err)));
+    }
+  })();
+})();
+</script>
+</body>
+</html>

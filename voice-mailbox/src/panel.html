@@ -1,0 +1,2051 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>留声匣 · Antigravity 多角色语音信箱</title>
+<style data-csp-nonce>
+:root {
+  color-scheme: light;
+  --bg: #faf9f4;
+  --paper: #fffefa;
+  --side: #eff1e9;
+  --ink: #203a33;
+  --muted: #64746c;
+  --rule: #dcdfd5;
+  --accent: #1b6759;
+  --strong: #114f44;
+  --tint: #d9e9df;
+  --gold: #be672a;
+  --goldbg: #f8e9d4;
+  --warn: #b45309;
+  --warnbg: #fef3c7;
+  --danger: #a63a25;
+  --dangerbg: #fdece8;
+  --hover: #00000008;
+  --shadow: 0 8px 30px #112c200b;
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "STSong", "SimSun", serif;
+}
+:root[data-theme="blue"] {
+  --side: #e3edf5; --bg: #f4f8fc; --paper: #ffffff; --ink: #1d3446;
+  --rule: #d9e2ee; --muted: #556b7d; --accent: #3265a5; --strong: #224b81; --tint: #d3e3f7;
+}
+:root[data-theme="clay"] {
+  --side: #f0e4d8; --bg: #fbf5ec; --paper: #fffcf6; --ink: #51372f;
+  --rule: #ebdfd2; --muted: #856456; --accent: #a34d31; --strong: #803e28; --tint: #f3d9c7; --gold: #a87411;
+}
+:root[data-theme="lilac"] {
+  --side: #ebe6f4; --bg: #f9f7fc; --paper: #ffffff; --ink: #43375d;
+  --muted: #776985; --rule: #e4dfee; --accent: #78549d; --strong: #654387; --tint: #e1d5ef;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151f21; --side: #1b282a; --paper: #203131; --ink: #eff4ed;
+  --rule: #354747; --muted: #a1b6b1; --accent: #8ed6be; --strong: #a6e6d4;
+  --tint: #304e49; --hover: #ffffff0d; --gold: #f0b764; --goldbg: #493a29;
+  --warn: #f6c471; --warnbg: #3b301c; --danger: #f4a892; --dangerbg: #3f2420;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  border: 0;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 10px;
+  background: none;
+  transition: background 0.17s, color 0.17s, box-shadow 0.17s;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { cursor: default; opacity: 0.42; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, .seek:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+svg { width: 18px; height: 18px; flex-shrink: 0; }
+input, select, textarea {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 12px;
+}
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.83; }
+textarea { resize: vertical; min-height: 84px; line-height: 1.7; }
+input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+h1, h2, h3, p { margin: 0; }
+h1, h2 { font-family: var(--serif); font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+h1 { font-size: 25px; letter-spacing: 0.03em; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+h2 { font-size: 20px; }
+.eyebrow { font-size: 12px; letter-spacing: 0.1em; color: var(--muted); font-weight: 600; }
+.spacer { flex: 1; }
+.primary, .primary:hover:not(:disabled), #play { background: var(--accent); color: var(--paper); font-weight: 600; }
+.primary:hover:not(:disabled), #play:hover:not(:disabled) { background: var(--strong); }
+.primary, .secondary, .danger-btn { padding: 9px 15px; }
+.secondary { border: 1px solid var(--rule); background: var(--paper); }
+.danger-btn { border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); color: var(--danger); background: var(--dangerbg); }
+.plain { padding: 8px; color: var(--muted); border-radius: 50%; }
+.plain:hover:not(:disabled), .link:hover:not(:disabled) { color: var(--strong); }
+.mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
+
+.shell {
+  width: 100%;
+  margin: 0 auto;
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: clamp(205px, 18vw, 260px) minmax(360px, 1fr) clamp(330px, 31vw, 480px);
+}
+.shell.wide-main {
+  grid-template-columns: clamp(205px, 18vw, 260px) minmax(0, 1fr);
+}
+#side, main, #detail { min-width: 0; min-height: 0; }
+
+#side {
+  display: flex;
+  flex-direction: column;
+  background: var(--side);
+  padding: 26px 16px 20px;
+  border-right: 1px solid var(--rule);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 8px 28px;
+  font: 700 22px/1.2 var(--serif);
+  letter-spacing: 0.08em;
+}
+.brand small {
+  display: block;
+  color: var(--muted);
+  font: 600 9px/1.6 "Segoe UI", sans-serif;
+  letter-spacing: 0.14em;
+  margin-top: 2px;
+}
+.mark {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  background: var(--accent);
+  transform: rotate(-4deg);
+  box-shadow: 0 4px 8px #10292316;
+  flex-shrink: 0;
+}
+.mark i { width: 2.5px; background: var(--paper); border-radius: 20px; height: 10px; }
+.mark i:nth-child(2) { height: 19px; }
+.mark i:nth-child(3) { height: 26px; }
+.mark i:nth-child(4) { height: 16px; }
+nav, .sidefoot { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+nav button, .sidefoot button { justify-content: start; padding: 9px 12px; gap: 10px; font-weight: 500; min-width: 0; }
+nav button span { overflow: hidden; text-overflow: ellipsis; }
+nav button small, .sidefoot span { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+nav button[aria-current="true"], nav button[aria-current="true"]:hover {
+  background: var(--tint);
+  color: var(--strong);
+  font-weight: 650;
+}
+#side h3 { margin: 22px 12px 8px; }
+.sidefoot { padding-top: 14px; margin-top: 20px; border-top: 1px solid var(--rule); }
+.local { display: flex; align-items: center; gap: 7px; color: var(--muted); padding: 10px 12px 0; font-size: 12px; }
+.local svg { width: 15px; }
+
+main {
+  display: flex;
+  flex-direction: column;
+  padding: 28px clamp(18px, 2.8vw, 48px) 0;
+  overflow: hidden;
+}
+.heading, .filters, .line, .detailTop, .trackHeader, .control, .options, .times, dialog header, dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#count { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.filters { margin: 18px 0 12px; }
+.filters select { min-width: 104px; max-width: 148px; font-size: 13px; height: 40px; }
+#searchbox {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 9px;
+  border-radius: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--muted);
+}
+#search { outline: none; border: 0; width: 100%; padding: 7px 0; color: var(--ink); height: 38px; background: none; }
+#searchbox:focus-within { border-color: var(--accent); }
+.scroll-pane { overflow: auto; scrollbar-width: thin; flex: 1; padding: 0 3px 36px; margin: 0 -3px; }
+
+.month {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 12px 1px;
+}
+.month:after { content: ""; height: 1px; flex: 1; background: var(--rule); }
+.message {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 86px;
+  padding: 9px 11px;
+  position: relative;
+  margin: 0 0 8px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+}
+.message:hover { background: var(--hover); }
+.message.selected {
+  background: var(--paper);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow: var(--shadow);
+}
+.msgPlay {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 50%;
+  padding: 0;
+  margin: 0 11px 0 2px;
+}
+.msgPlay:hover:not(:disabled), .selected .msgPlay { background: var(--accent); color: var(--paper); }
+.msgPlay svg { width: 18px; height: 18px; }
+.msgMain {
+  min-width: 0;
+  display: flex;
+  text-align: left;
+  align-items: stretch;
+  flex-direction: column;
+  flex: 1;
+  padding: 0 0 0 2px;
+  gap: 4px;
+}
+.msgMain:hover:not(:disabled) { background: none; }
+.msgMain .top { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
+.msgMain strong, .excerpt, .badge { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msgMain strong { font-size: 14.5px; font-weight: 620; }
+.excerpt { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.msgMain time, .badges { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.badges { display: flex; gap: 7px; min-width: 0; align-items: center; flex-wrap: wrap; }
+.badge { color: var(--strong); background: var(--tint); border-radius: 5px; padding: 1px 7px; max-width: 42%; font-weight: 550; }
+.badge.soft { background: var(--side); color: var(--ink); font-weight: 500; }
+.badge.warn { background: var(--warnbg); color: var(--warn); }
+.starButton { color: var(--muted); padding: 8px; margin-left: 4px; align-self: center; }
+.faved, .plain.faved:hover { color: var(--gold); }
+.faved svg { fill: var(--gold); }
+
+.empty { padding: 64px 16px; text-align: center; color: var(--muted); line-height: 1.9; }
+.empty svg { display: block; margin: 0 auto 14px; width: 40px; height: 40px; stroke-width: 1.3; color: var(--accent); }
+.empty h2 { color: var(--ink); margin-bottom: 6px; }
+
+/* Characters view */
+.banner {
+  background: var(--side);
+  border: 1px solid var(--rule);
+  border-radius: 13px;
+  padding: 12px 15px;
+  margin: 16px 0 18px;
+  font-size: 13px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.char-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+.char-card {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 16px 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow);
+}
+.char-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.char-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.char-title strong { font-size: 16px; font-family: var(--serif); }
+.char-id { font-size: 11.5px; color: var(--muted); background: var(--side); padding: 1px 7px; border-radius: 6px; }
+.char-voice-row {
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.char-voice-row .lbl { color: var(--muted); font-size: 11.5px; }
+.char-voice-val { font-weight: 600; word-break: break-all; }
+.char-note { font-size: 12.5px; color: var(--muted); }
+.char-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+.char-actions button { padding: 6px 11px; font-size: 12.5px; }
+
+/* Providers view */
+.prov-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 18px;
+}
+.prov-tab {
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  padding: 8px 13px;
+  border-radius: 11px;
+  font-size: 13px;
+  gap: 7px;
+}
+.prov-tab[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--strong);
+  font-weight: 650;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rule); flex-shrink: 0; }
+.dot.ok { background: var(--accent); }
+.dot.warn { background: var(--warn); }
+.prov-panel {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 20px 22px;
+  max-width: 680px;
+  display: grid;
+  gap: 14px;
+  box-shadow: var(--shadow);
+}
+.prov-panel label { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }
+.prov-panel label > * { font-size: 14px; font-weight: 400; width: 100%; }
+.prov-panel .checkbox { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+.prov-panel .checkbox input { width: 16px; }
+.prov-panel .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.prov-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 6px; border-top: 1px solid var(--rule); }
+
+/* Detail player */
+#detail {
+  padding: 26px clamp(18px, 2.4vw, 40px);
+  border-left: 1px solid var(--rule);
+  background: var(--paper);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.detailTop .eyebrow { display: flex; gap: 7px; align-items: center; }
+.detailTop { gap: 4px; margin-bottom: 18px; }
+.cover { display: block; width: 100%; height: auto; max-height: 22vh; border-radius: 16px; background: var(--tint); }
+#placeholder { text-align: center; margin: 36px auto; color: var(--muted); }
+#placeholder h2 { margin-bottom: 10px; }
+.trackHeader { justify-content: space-between; margin-top: 18px; }
+#trackTitle { font-family: inherit; font-weight: 620; font-size: 18px; }
+#star svg { width: 20px; height: 20px; }
+#meta { font-size: 12px; color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; }
+.seek { position: relative; margin-top: 20px; border-radius: 4px; }
+#seek { position: absolute; opacity: 0; inset: 0; cursor: pointer; width: 100%; margin: 0; padding: 0; }
+#waveform { display: block; width: 100%; height: 54px; }
+.times { font-size: 12px; letter-spacing: 0.03em; color: var(--muted); justify-content: space-between; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.control { justify-content: space-between; margin: 12px auto; max-width: 310px; gap: 0; }
+.control .plain { color: var(--ink); }
+.control svg { width: 20px; height: 20px; }
+.control button:nth-child(even) svg { width: 24px; height: 24px; }
+#play { border-radius: 50%; width: 54px; height: 54px; padding: 0; }
+#play svg { width: 25px; height: 25px; }
+.options { justify-content: space-between; color: var(--muted); font-size: 12px; }
+.options button { font-size: 13px; color: var(--muted); padding: 4px 9px; }
+.options [aria-pressed="true"] { background: var(--tint); color: var(--strong); }
+#currentGroup { max-width: 60%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.textblock { border-top: 1px solid var(--rule); margin-top: 20px; padding-top: 14px; }
+.textblock .line { gap: 5px; }
+.texttitle { color: var(--ink); font-weight: 600; padding: 4px 0; }
+.texttitle:after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-left: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  margin: -3px 0 0 3px;
+}
+.texttitle[aria-expanded="false"]:after { transform: rotate(-135deg); }
+.link { font-size: 12px; padding: 5px 7px; color: var(--accent); }
+#transcriptArea p { padding-top: 12px; white-space: pre-wrap; line-height: 1.9; overflow-wrap: anywhere; }
+#translation { margin-top: 14px; border-top: 1px dashed var(--rule); color: var(--muted); }
+#menu, #closeDetail, #mini { display: none; }
+
+dialog {
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  box-shadow: 0 22px 86px #0c281c40;
+  color: var(--ink);
+  background: var(--paper);
+  padding: 0;
+  max-width: min(540px, 94vw);
+  width: 100%;
+  max-height: 91dvh;
+  overflow: hidden;
+}
+dialog::backdrop { background: #091b1970; backdrop-filter: blur(3px); }
+dialog form { display: flex; flex-direction: column; max-height: 90dvh; }
+dialog header { justify-content: space-between; padding: 18px 22px 14px; border-bottom: 1px solid var(--rule); }
+dialog footer { justify-content: flex-end; padding: 14px 22px 18px; border-top: 1px solid var(--rule); }
+#fields { overflow: auto; padding: 16px 22px 22px; display: grid; gap: 14px; scrollbar-width: thin; }
+#fields label { display: grid; gap: 6px; font-size: 13px; font-weight: 550; min-width: 0; }
+#fields label > * { font-size: 14px; font-weight: 400; width: 100%; }
+#fields .checkbox { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+#fields .checkbox input { width: 16px; }
+#fields .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; }
+#fields .row > * { min-width: 0; }
+.discover-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+  background: var(--bg);
+}
+.discover-item input { width: 16px; height: 16px; flex-shrink: 0; }
+.discover-meta { flex: 1; min-width: 0; }
+.discover-meta strong { display: block; font-size: 14px; }
+.discover-meta small { color: var(--muted); font-size: 12px; }
+
+.hint { font-size: 12px; color: var(--muted); line-height: 1.68; overflow-wrap: anywhere; }
+.hint.box { background: var(--side); border-radius: 10px; padding: 10px 12px; }
+#cues { font-size: 13px; color: var(--accent); }
+#cues summary { cursor: pointer; width: fit-content; }
+#cues .hint { margin: 8px 0 4px; }
+#cues button { font-size: 12px; background: var(--side); padding: 5px 9px; margin: 4px 5px 0 0; border-radius: 7px; }
+#cues button:hover { background: var(--tint); }
+#error { color: var(--danger); margin: 7px 22px 12px; font-size: 13px; }
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  max-width: 90vw;
+  transform: translateX(-50%);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 11px 17px;
+  background: var(--ink);
+  color: var(--paper);
+  z-index: 30;
+  font-size: 13px;
+}
+
+@media (max-width: 1060px) {
+  .shell { grid-template-columns: 1fr clamp(320px, 40vw, 410px); }
+  .shell.wide-main { grid-template-columns: 1fr; }
+  #side { position: fixed; inset: 0 auto 0 0; width: 248px; z-index: 12; display: none; }
+  #side.visible { display: flex; }
+  #shade { position: fixed; inset: 0; z-index: 11; background: #10251e60; border-radius: 0; }
+  #menu { display: flex; margin-left: -6px; }
+  main { padding: 22px 20px 0; }
+}
+@media (max-width: 780px) {
+  .shell { display: flex; }
+  main { width: 100%; padding: 18px 16px max(10px, env(safe-area-inset-bottom)); }
+  #detail { display: none; position: fixed; inset: 0; z-index: 9; padding: 16px 20px 30px; border: 0; }
+  #detail.visible { display: block; }
+  #closeDetail { display: flex; }
+  #mini {
+    display: flex;
+    flex-shrink: 0;
+    box-shadow: var(--shadow);
+    border: 1px solid var(--rule);
+    color: var(--strong);
+    background: var(--tint);
+    padding: 11px 14px;
+    border-radius: 12px;
+    justify-content: flex-start;
+    margin-bottom: 8px;
+  }
+  #miniName { overflow: hidden; text-overflow: ellipsis; }
+  #mini span { display: flex; }
+  #mini #miniName { display: block; }
+  .heading { gap: 6px; flex-wrap: wrap; }
+  .heading button { padding: 8px 10px; font-size: 13px; gap: 5px; }
+  h1 { font-size: 21px; }
+  .prov-panel .row, #fields .row { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <button id="shade" aria-label="关闭侧栏" hidden></button>
+  <aside id="side">
+    <div class="brand">
+      <span class="mark"><i></i><i></i><i></i><i></i><i></i></span>
+      <div>留声匣<small>VOICE MAILBOX</small></div>
+    </div>
+    <nav aria-label="主导航" id="views"></nav>
+    <h3 class="eyebrow">按角色浏览</h3>
+    <nav id="charNav" aria-label="按角色浏览"></nav>
+    <h3 class="eyebrow">我的分组</h3>
+    <nav id="groups" aria-label="我的分组"></nav>
+    <div class="spacer"></div>
+    <div class="sidefoot">
+      <button id="theme" data-icon="palette">外观<span id="themeName"></span></button>
+      <button id="openBrowser" data-icon="external" hidden>浏览器打开</button>
+      <div class="local" data-icon="lock">音频与密钥保存在本机</div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="heading">
+      <button id="menu" class="plain" data-icon="menu" aria-label="打开导航"></button>
+      <h1 id="title">全部语音</h1>
+      <span id="count"></span>
+      <div class="spacer"></div>
+      <button class="secondary" id="discoverBtn" data-icon="spark" hidden>扫描本机人设</button>
+      <button class="primary" id="addCharBtn" data-icon="plus" hidden>新增角色</button>
+      <button class="secondary" id="importBtn" data-icon="import">导入</button>
+      <button class="primary" id="composeBtn" data-icon="plus">新语音</button>
+    </div>
+
+    <div class="filters" id="inboxFilters">
+      <label id="searchbox" data-icon="search">
+        <input id="search" type="search" placeholder="搜索标题、角色、文字稿或分组" autocomplete="off" aria-label="搜索语音">
+      </label>
+      <select id="filter" aria-label="按来源筛选"><option value="">全部来源</option></select>
+    </div>
+
+    <section id="messages" class="scroll-pane" aria-label="语音列表"></section>
+    <section id="charactersView" class="scroll-pane" aria-label="角色音色管理" hidden></section>
+    <section id="providersView" class="scroll-pane" aria-label="语音服务配置" hidden></section>
+
+    <button id="mini" hidden>
+      <span data-icon="wave"></span>
+      <span id="miniName"></span>
+      <span class="spacer"></span>
+      <span data-icon="up"></span>
+    </button>
+  </main>
+
+  <section id="detail" aria-label="播放语音">
+    <div class="detailTop">
+      <button id="closeDetail" class="plain" data-icon="down" aria-label="返回列表"></button>
+      <span class="eyebrow" data-icon="headphones">播放器</span>
+      <div class="spacer"></div>
+      <button class="plain" id="download" data-icon="download" aria-label="下载音频" title="下载音频"></button>
+      <button class="plain" id="edit" data-icon="edit" aria-label="编辑这条语音" title="编辑这条语音"></button>
+      <button class="plain" id="deleteNoteBtn" data-icon="trash" aria-label="删除这条语音" title="删除这条语音"></button>
+    </div>
+    <svg class="cover" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 400" aria-hidden="true">
+      <defs>
+        <linearGradient id="air" x2="0" y2="1"><stop stop-color="#a8c8bf"/><stop offset=".75" stop-color="#f9dfac"/><stop offset="1" stop-color="#ffefca"/></linearGradient>
+        <linearGradient id="sea" x2="0" y2="1"><stop stop-color="#70afa2"/><stop offset="1" stop-color="#225b57"/></linearGradient>
+      </defs>
+      <path fill="url(#air)" d="M0 0h840v280H0z"/>
+      <circle cx="292" cy="168" r="79" fill="#f28b50"/>
+      <g fill="#fff2cd" opacity=".76">
+        <path d="M0 87q48-21 102-8c49-21 80-16 114 1l89 4-167 4-72 4H0z"/>
+        <path d="M33 144l75-6q23-13 57-7l91 5 32 3-171 3zM320 170l39-4 30 1 60-8 115 3-87 5-53 3z"/>
+        <path d="M603 44l84-7 56 1q62-16 97-14v20l-103-3-24 4z"/>
+      </g>
+      <path fill="#7e9d93" d="M0 167q50-3 82 24l64 13 51 21 56 13 47 17H0z"/>
+      <path fill="#63958b" d="M840 139l-60 14-32 23-50 9-73 19-48 5-68 25-97 19H840z"/>
+      <path fill="url(#sea)" d="M0 242h840v158H0z"/>
+      <g fill="#ffe0a1" opacity=".9">
+        <path d="M220 243h145l-30 4 17 3-105-1 15-3zm10 15 113-4 18 5-55 3-17 5-57-3 33-5zm-38 19 68-5 97 1-52 5-28 7-54-4z"/>
+        <path d="M202 294l114-6 56 8-91 3-30 5-53-2 76-8zm-52 29 91-12 106 4-123 6-34 6zm92 12 78-7 44 6-35 2z"/>
+      </g>
+      <path fill="#32685f" d="M0 206l41 5 80 30 44 17-165-3zM840 183l-140 29-75 9-36 24-83 12 114 10 220 1z"/>
+      <g transform="translate(655 50)">
+        <path d="M0 18L25 0l24 18z" fill="#a64331"/>
+        <path d="M6 20h35v28H6z" fill="#23534e"/>
+        <path d="M9 22h13v20H9zm16 0h11v20H25z" fill="#ffe9a1"/>
+        <path d="M-3 49h54v10H-3z" fill="#183d39"/>
+        <path d="M5 59h36l12 126H-8z" fill="#fff1d0"/>
+        <path d="M28 59h13l12 126H35z" fill="#d3c4a0"/>
+        <path d="M1 95h43l3 32H-3z" fill="#ce583a"/>
+        <path d="M18 70h7v14h-7zm-4 87h12v28H14z" fill="#244b47"/>
+      </g>
+      <path fill="#183f3b" d="M840 199l-61 21-59-1-31 12-74-6-58 8-20 17-48 13 57 6 29 10 200 21 65-21z"/>
+      <path fill="#153f3b" d="M0 341l77-22 41 22 37 1 78 37 129 21H0zm840-37-63-4-64 21-91 6-48 36-91 37h357z"/>
+    </svg>
+    <div id="placeholder">
+      <h2>等一封语音</h2>
+      <p>从左侧选一条语音，就能在这里回听。</p>
+    </div>
+    <div id="player" hidden>
+      <div class="trackHeader">
+        <h2 id="trackTitle"></h2>
+        <button class="plain" id="star" data-icon="star" aria-label="切换收藏"></button>
+      </div>
+      <div id="meta"></div>
+      <div class="seek">
+        <canvas id="waveform" aria-hidden="true"></canvas>
+        <input id="seek" type="range" value="0" min="0" max="1000" aria-label="播放进度">
+      </div>
+      <div class="times"><time id="elapsed">00:00</time><time id="duration">00:00</time></div>
+      <div class="control">
+        <button id="previous" class="plain" aria-label="上一条" data-icon="previous"></button>
+        <button id="back" class="plain" aria-label="后退 15 秒" data-icon="back"></button>
+        <button id="play" aria-label="播放" data-icon="play"></button>
+        <button id="forward" class="plain" aria-label="前进 15 秒" data-icon="forward"></button>
+        <button id="next" class="plain" aria-label="下一条" data-icon="next"></button>
+      </div>
+      <div class="options">
+        <button id="rate" title="切换语速">1×</button>
+        <span id="currentGroup"></span>
+        <button id="loop" data-icon="repeat" aria-label="单条循环" aria-pressed="false"></button>
+      </div>
+      <div class="textblock">
+        <div class="line">
+          <button id="toggleText" class="texttitle" data-icon="doc" aria-expanded="true">文字稿</button>
+          <div class="spacer"></div>
+          <button id="showTags" class="link">显示标签</button>
+          <button id="translate" class="link">翻译</button>
+        </div>
+        <div id="transcriptArea">
+          <p id="transcript"></p>
+          <p id="translation" hidden></p>
+        </div>
+      </div>
+      <audio id="audio" preload="metadata"></audio>
+    </div>
+  </section>
+</div>
+
+<dialog id="modal" aria-labelledby="modalTitle">
+  <form id="form" autocomplete="off">
+    <header>
+      <h2 id="modalTitle"></h2>
+      <button type="button" id="dismiss" class="plain" aria-label="关闭" data-icon="close"></button>
+    </header>
+    <div id="fields"></div>
+    <p id="error" role="alert" hidden></p>
+    <footer>
+      <button class="secondary" type="button" id="cancel">取消</button>
+      <button id="save" type="submit" class="primary">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<datalist id="folderNames"></datalist>
+<div role="status" id="toast" hidden></div>
+
+<script data-csp-nonce>
+(() => {
+  'use strict';
+  const PROTOCOL_VERSION = '2026-01-26';
+  const $ = (id) => document.getElementById(id);
+
+  const ICONS = {
+    wave: 'M3 10v4M7 6v12M12 2v20M17 6v12M21 10v4',
+    archive: 'M4 8h16v13H4zM3 3h18v5H3zm6 10h6',
+    star: 'M12 2.5l3 6.1 6.8 1-4.9 4.8 1.2 6.8-6.1-3.3-6.1 3.3 1.2-6.8-4.9-4.8 6.8-1z',
+    users: 'M16 19v-1.5a3.5 3.5 0 00-3.5-3.5h-5A3.5 3.5 0 004 17.5V19m12-11a3 3 0 11-6 0 3 3 0 016 0zm5 11v-1a3 3 0 00-2.5-2.95M17.5 5.2a3 3 0 010 5.6',
+    user: 'M19 20v-1.5a4 4 0 00-4-4H9a4 4 0 00-4 4V20m10-11a4 4 0 11-8 0 4 4 0 018 0z',
+    folder: 'M3 19V5a1 1 0 011-1h5l2 3h9a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1z',
+    palette: 'M22 12a10 10 0 10-10 10c4 0 1-5 4-6s6 0 6-4zM7 10h.5M10 7h.5M15 7h.5M17 10h.5',
+    gear: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zm6 10h4v4h-4z',
+    lock: 'M5 10h14v11H5zm3 0V7a4 4 0 018 0v3m-4 5v2',
+    menu: 'M3 6h18M3 12h18M3 18h18',
+    import: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
+    plus: 'M12 4v16M4 12h16',
+    spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z',
+    search: 'M17 10.5a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0zM15.5 15.5L21 21',
+    down: 'M5 9l7 7 7-7',
+    up: 'M5 15l7-7 7 7',
+    headphones: 'M3 17v-5a9 9 0 0118 0v5M3 14h4v7H5a2 2 0 01-2-2zm18 0h-4v7h2a2 2 0 002-2z',
+    download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+    edit: 'M15.5 4.5l4 4M4 20l4.5-1L21 6.5 17.5 3 5 15.5z',
+    trash: 'M4 7h16m-2 0-.8 12a2 2 0 01-2 1.9H8.8a2 2 0 01-2-1.9L6 7m3 0V4.5A1.5 1.5 0 0110.5 3h3A1.5 1.5 0 0115 4.5V7',
+    previous: 'M6 5v14M19 5 9 12l10 7z',
+    next: 'M18 5v14M5 5l10 7-10 7z',
+    play: 'M7 4.8a.8.8 0 011.2-.7l11.3 7.2a.8.8 0 010 1.4L8.2 20a.8.8 0 01-1.2-.7z',
+    pause: 'M6 5h3v14H6zm9 0h3v14h-3z',
+    back: 'M4 9a9 9 0 118 12 9 9 0 01-8-5M4 4v5h5',
+    forward: 'M20 9a9 9 0 10-8 12 9 9 0 008-5m0-12v5h-5',
+    repeat: 'M3 10V8a2 2 0 012-2h15m-3-3 3 3-3 3M21 14v2a2 2 0 01-2 2H4m3-3-3 3 3 3',
+    doc: 'M5 3h10l4 4v14H5zm4 6h3m-3 4h6m-6 4h6',
+    close: 'M5 5l14 14M5 19 19 5',
+    external: 'M14 4h6v6m0-6L10 14M18 13v6a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h6',
+  };
+
+  function icon(id) {
+    const solid = ['play', 'pause', 'previous', 'next'].includes(id);
+    return `<svg viewBox="0 0 24 24" fill="${solid ? 'currentColor' : 'none'}" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="${solid ? 1.2 : 1.75}" aria-hidden="true"><path d="${ICONS[id] || ''}"/>${['back', 'forward'].includes(id) ? '<text x="12" y="15.8" fill="currentColor" stroke="none" font-size="8" font-weight="600" text-anchor="middle">15</text>' : ''}</svg>`;
+  }
+  document.querySelectorAll('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
+
+  const esc = (t) =>
+    String(t ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
+  const themes = { pine: '松林', blue: '海盐', clay: '陶土', lilac: '藤花', dark: '夜幕' };
+  const fmt = (n) => String(Math.floor(n)).padStart(2, '0');
+  const clock = (s) => (Number.isFinite(s) && s >= 0 ? fmt(s / 60) + ':' + fmt(s % 60) : '--:--');
+  const when = (row) => new Date(row.created);
+  const month = (row) => when(row).getFullYear() + ' 年 ' + (when(row).getMonth() + 1) + ' 月';
+  const time = (row) => fmt(when(row).getHours()) + ':' + fmt(when(row).getMinutes());
+  const day = (row) => fmt(when(row).getMonth() + 1) + '/' + fmt(when(row).getDate());
+  const names = { local: '本地导入' };
+  const clean = (t) =>
+    String(t || '')
+      .replace(
+        /\[(?:whisper(?:s|ing)?|laugh(?:s|ing)?(?: softly)?|sigh(?:s|ing)?|softly|angry|playful|tired|slowly|chuckles|excited|sad|pause(?: [0-9.]+s)?)\]|\((?:laughs|chuckle|sighs|breath|inhale|exhale|gasps|humming|sniffs|coughs|clear-throat|pant|groans|snorts|burps|lip-smacking|hissing|emm|sneezes)\)/gi,
+        '',
+      )
+      .trim();
+
+  // Dual transport: Antigravity SEP-1865 MCP App vs standalone loopback HTTP server
+  const RPC_TIMEOUT_MS = 30000;
+  const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+  const MAX_WAVE_BYTES = 12 * 1024 * 1024;
+  const MAX_WAVE_SECONDS = 600;
+  const MAX_AUDIO_CHUNKS = 32;
+
+  let httpToken = '';
+  try {
+    httpToken = (location.hash.length > 1 ? location.hash.slice(1) : '') || sessionStorage.getItem('vm_session') || '';
+    if (httpToken) sessionStorage.setItem('vm_session', httpToken);
+    if (location.hash && (location.protocol === 'http:' || location.protocol === 'https:')) {
+      history.replaceState(null, '', '/');
+    }
+  } catch {}
+  const isHttpMode = Boolean(httpToken) && (location.protocol === 'http:' || location.protocol === 'https:');
+  const isMcpMode = !isHttpMode && window.parent !== window;
+  const isMissingBrowserSession = !isHttpMode && window.parent === window;
+
+  let nextReqId = 1;
+  let trustedOrigin = null;
+  let initReqId = null;
+  const mcpPending = new Map();
+  let mcpReadyResolve;
+  const mcpReady = new Promise((r) => { mcpReadyResolve = r; });
+
+  function postMcp(msg) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, trustedOrigin || '*');
+    }
+  }
+  function sendMcpReq(method, params, timeoutMs = RPC_TIMEOUT_MS) {
+    const id = nextReqId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        mcpPending.delete(id);
+        reject(new Error('与宿主通信超时，请重试或重新打开面板'));
+      }, timeoutMs);
+      mcpPending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      if (method === 'ui/initialize') initReqId = id;
+      postMcp({ jsonrpc: '2.0', id, method, params: params ?? {} });
+    });
+  }
+
+  async function rpc(action, payload = {}) {
+    if (isMissingBrowserSession) {
+      throw new Error('缺少本机会话凭据，请从留声匣重新打开（或运行 node src/cli.mjs open）。');
+    }
+    if (isHttpMode) {
+      const endpoint = action === 'import_audio' ? '/api/import' : '/api/rpc';
+      const bodyObj = action === 'import_audio' ? payload : { action, payload };
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'X-Mailbox-Session': httpToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyObj),
+      }).catch(() => {
+        throw new Error('本机连接已断开，请重新打开留声匣。');
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '请求未完成');
+      return data;
+    }
+    await mcpReady;
+    const res = await sendMcpReq('tools/call', {
+      name: 'voice_app_rpc',
+      arguments: { action, payload },
+    });
+    if (res && res.isError) throw new Error(res.content?.[0]?.text || '请求未完成');
+    return res?.structuredContent;
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function fetchAudioBlob(id) {
+    if (isHttpMode) {
+      const res = await fetch('/api/audio/' + encodeURIComponent(id), {
+        headers: { 'X-Mailbox-Session': httpToken },
+      });
+      if (!res.ok) throw new Error('音频加载失败');
+      return res.blob();
+    }
+    const parts = [];
+    let offset = 0;
+    let totalReceived = 0;
+    let mimeType = '';
+    for (let chunkNo = 0; chunkNo < MAX_AUDIO_CHUNKS; chunkNo++) {
+      const chunk = await rpc('get_audio', { id, offset });
+      if (!chunk || chunk.id !== id || typeof chunk.base64 !== 'string') {
+        throw new Error('音频分片响应无效');
+      }
+      if (!mimeType) mimeType = chunk.mimeType || 'audio/mpeg';
+      else if (chunk.mimeType && chunk.mimeType !== mimeType) throw new Error('音频分片类型不一致');
+      const bytes = base64ToBytes(chunk.base64);
+      totalReceived += bytes.length;
+      if (totalReceived > MAX_AUDIO_BYTES) throw new Error('音频体积超过 32 MiB 上限');
+      parts.push(bytes);
+      if (chunk.done) break;
+      if (!Number.isSafeInteger(chunk.nextOffset) || chunk.nextOffset <= offset) {
+        throw new Error('音频读取进度异常');
+      }
+      offset = chunk.nextOffset;
+      if (chunkNo === MAX_AUDIO_CHUNKS - 1) throw new Error('音频分片数量超出上限');
+    }
+    return new Blob(parts, { type: mimeType || 'audio/mpeg' });
+  }
+
+  let settings = null;
+  let rows = [];
+  let shown = [];
+  let current = null;
+  let view = 'all'; // 'all' | 'starred' | 'characters' | 'providers' | 'char|<id>' | 'folder|<name>'
+  let selectedProviderId = 'elevenlabs';
+  let toastTimer;
+  let showTags = false;
+  let hostDarkPreference = false;
+
+  function toast(text) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = text;
+    $('toast').hidden = false;
+    toastTimer = setTimeout(() => ($('toast').hidden = true), 4200);
+  }
+  const onBtn = (id, fn) => {
+    $(id).onclick = async (e) => {
+      try {
+        await fn(e);
+      } catch (err) {
+        toast(err?.message || String(err));
+      }
+    };
+  };
+
+  function setTheme(id) {
+    const valid = Object.hasOwn(themes, id) ? id : 'pine';
+    document.documentElement.dataset.theme = valid;
+    $('themeName').textContent = themes[valid];
+  }
+  setTheme('pine');
+  onBtn('theme', async () => {
+    const keys = Object.keys(themes);
+    const next = keys[(keys.indexOf(document.documentElement.dataset.theme) + 1) % keys.length];
+    setTheme(next);
+    await rpc('set_theme', { theme: next });
+    if (settings) settings.theme = next;
+  });
+
+  if (isMcpMode) {
+    $('openBrowser').hidden = false;
+    onBtn('openBrowser', async () => {
+      const r = await rpc('open_browser');
+      toast(r?.message || '已在默认浏览器打开留声匣');
+    });
+  }
+
+  const selected = () => rows.find((x) => x.id === current);
+  const charById = (id) => settings?.characters?.find((c) => c.id === id);
+  const provById = (id) => settings?.providers?.find((p) => p.id === id);
+
+  function isInboxView() {
+    return view !== 'characters' && view !== 'providers';
+  }
+
+  function sidebar() {
+    const locked = Boolean(settings?.lockedCharacter);
+    const charCount = settings?.characters?.length || 0;
+    const primary = [
+      ['all', '全部语音', 'archive', rows.length],
+      ['starred', '我的收藏', 'star', rows.filter((x) => x.favorite).length],
+    ];
+    if (!locked) {
+      primary.push(['characters', '角色音色', 'users', charCount]);
+      primary.push(['providers', '语音服务', 'gear', '']);
+    }
+    const markup = ([v, label, glyph, n]) =>
+      `<button data-view="${esc(v)}" aria-current="${view === v}">${icon(glyph)}<span>${esc(label)}</span>${n !== '' ? `<small>${n}</small>` : ''}</button>`;
+    $('views').innerHTML = primary.map(markup).join('');
+
+    const chars = settings?.characters || [];
+    const charCounts = new Map();
+    rows.forEach((x) => charCounts.set(x.character, (charCounts.get(x.character) || 0) + 1));
+    $('charNav').innerHTML = chars
+      .map((c) => markup(['char|' + c.id, c.name, 'user', charCounts.get(c.id) || 0]))
+      .join('');
+
+    const groups = new Map();
+    rows.forEach((x) => groups.set(x.folder, (groups.get(x.folder) || 0) + 1));
+    const folders = [...groups.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const groupItems = folders.map((f) => ['folder|' + f, f || '未分组', 'folder', groups.get(f)]);
+    if (!groups.size) groupItems.push(['folder|', '未分组', 'folder', 0]);
+    $('groups').innerHTML = groupItems.map(markup).join('');
+    $('folderNames').innerHTML = folders.filter(Boolean).map((f) => `<option value="${esc(f)}"></option>`).join('');
+    if (isMcpMode) $('openBrowser').hidden = locked;
+  }
+
+  const audio = $('audio');
+
+  function updateLayoutMode() {
+    const locked = Boolean(settings?.lockedCharacter);
+    if (locked && (view === 'characters' || view === 'providers')) view = 'all';
+    const inbox = isInboxView();
+    $('shell').classList.toggle('wide-main', !inbox);
+    $('detail').hidden = !inbox;
+    $('inboxFilters').hidden = !inbox;
+    $('messages').hidden = !inbox;
+    $('importBtn').hidden = !inbox;
+    $('composeBtn').hidden = !inbox;
+    $('charactersView').hidden = view !== 'characters';
+    $('discoverBtn').hidden = locked || view !== 'characters';
+    $('addCharBtn').hidden = locked || view !== 'characters';
+    $('providersView').hidden = view !== 'providers';
+    $('mini').hidden = !inbox || !selected();
+  }
+
+  function renderInbox() {
+    const term = $('search').value.trim().toLocaleLowerCase();
+    const source = $('filter').value;
+    shown = rows.filter(
+      (x) =>
+        (view === 'all' ||
+          (view === 'starred' && x.favorite) ||
+          view === 'char|' + x.character ||
+          view === 'folder|' + x.folder) &&
+        (!source || source === x.provider) &&
+        (!term ||
+          [x.title, x.characterName, x.character, x.transcript, x.translation, x.folder, x.model, names[x.provider]]
+            .join(' ')
+            .toLocaleLowerCase()
+            .includes(term)),
+    );
+
+    if (view === 'all') $('title').textContent = '全部语音';
+    else if (view === 'starred') $('title').textContent = '我的收藏';
+    else if (view.startsWith('char|')) {
+      const cid = view.slice(5);
+      $('title').textContent = (charById(cid)?.name || cid) + ' 的语音';
+    } else if (view.startsWith('folder|')) {
+      $('title').textContent = view.slice(7) || '未分组';
+    }
+    $('count').textContent = String(shown.length);
+
+    let m = '';
+    $('messages').innerHTML =
+      shown
+        .map((x) => {
+          const label = month(x);
+          const section = m === label ? '' : `<div class="month">${label}</div>`;
+          m = label;
+          const playing = current === x.id && !audio.paused;
+          return (
+            section +
+            `<article class="message ${current === x.id ? 'selected' : ''}" data-id="${esc(x.id)}">
+              <button class="msgPlay" aria-label="${playing ? '暂停' : '播放'} ${esc(x.title)}">${icon(playing ? 'pause' : 'play')}</button>
+              <button class="msgMain">
+                <span class="top"><strong>${esc(x.title)}</strong><time>${day(x)}　${time(x)}</time></span>
+                <span class="excerpt">${esc(clean(x.transcript).slice(0, 120) || x.model || '未添加文字稿')}</span>
+                <span class="badges">
+                  <span class="badge">${esc(x.characterName || x.character)}</span>
+                  ${x.folder ? `<span class="badge soft">${esc(x.folder)}</span>` : ''}
+                  <span>${esc(names[x.provider] || x.provider)}</span><span>·</span><span>${clock(x.seconds)}</span>
+                </span>
+              </button>
+              <button class="starButton ${x.favorite ? 'faved' : ''}" aria-label="${x.favorite ? '取消收藏' : '收藏'}" aria-pressed="${x.favorite}">${icon('star')}</button>
+            </article>`
+          );
+        })
+        .join('') ||
+      `<div class="empty">${icon('wave')}<h2>${rows.length ? '没有找到语音' : '信箱还空着'}</h2><p>${rows.length ? '换个角色、分组或搜索词试试。' : '可以先在左侧「角色音色」和「语音服务」配置好声音，或导入一段本地录音。'}</p></div>`;
+    $('previous').disabled = shown.length < 2;
+    $('next').disabled = shown.length < 2;
+  }
+
+  function renderCharactersView() {
+    $('title').textContent = '角色音色';
+    const chars = settings?.characters || [];
+    $('count').textContent = String(chars.length);
+    const activeProv = provById(settings?.active);
+    const charCounts = new Map();
+    rows.forEach((x) => charCounts.set(x.character, (charCounts.get(x.character) || 0) + 1));
+
+    const cards = chars
+      .map((c) => {
+        const prov = provById(c.effectiveProvider);
+        const provLabel = c.provider
+          ? `独立服务 · ${prov?.name || c.effectiveProvider}`
+          : `跟随默认 · ${prov?.name || c.effectiveProvider}`;
+        const hasVoice = c.effectiveProvider === 'custom' || Boolean(c.effectiveVoice);
+        const voiceDisplay = c.effectiveVoice
+          ? esc(c.effectiveVoice)
+          : c.effectiveProvider === 'custom'
+            ? '由自定义模板决定'
+            : '<span class="badge warn">尚未填写音色 ID</span>';
+        const cnt = charCounts.get(c.id) || 0;
+        return `<article class="char-card" data-char-id="${esc(c.id)}">
+          <div class="char-head">
+            <div class="char-title">
+              <strong>${esc(c.name)}</strong>
+              <span class="char-id mono">${esc(c.id)}</span>
+            </div>
+            <span class="badge ${hasVoice ? '' : 'warn'}">${hasVoice ? '已配音' : '待配置'}</span>
+          </div>
+          <div class="char-voice-row">
+            <span class="lbl">${esc(provLabel)}${c.model ? ' · 模型 ' + esc(c.model) : ''}</span>
+            <span class="char-voice-val mono">${voiceDisplay}</span>
+          </div>
+          ${c.note ? `<p class="char-note">${esc(c.note)}</p>` : ''}
+          <div class="char-actions">
+            <button class="secondary" data-act="edit-char">编辑音色</button>
+            <button class="secondary" data-act="test-char">试录一句</button>
+            <button class="secondary" data-act="view-char">语音 (${cnt})</button>
+            ${c.id !== 'default' ? '<button class="danger-btn" data-act="del-char">删除</button>' : ''}
+          </div>
+        </article>`;
+      })
+      .join('');
+
+    $('charactersView').innerHTML = `
+      <div class="banner">
+        <span>为每个角色配置一种专属声音即可。当前全局默认服务为 <strong>${esc(activeProv?.name || settings?.active || '')}</strong>，也可以为单个角色指定不同服务。</span>
+      </div>
+      <div class="char-grid">${cards}</div>`;
+  }
+
+  function renderProvidersView() {
+    $('title').textContent = '语音服务与密钥';
+    $('count').textContent = '';
+    const provs = settings?.providers || [];
+    if (!provs.some((p) => p.id === selectedProviderId)) {
+      selectedProviderId = settings?.active || 'elevenlabs';
+    }
+    const tabs = provs
+      .map((p) => {
+        const isTrans = p.id === 'translator';
+        const needsKey = !['custom', 'compatible'].includes(p.id);
+        const ready =
+          (!needsKey || Boolean(p.keySource)) &&
+          (!('endpoint' in p.values) || Boolean(p.values.endpoint)) &&
+          (p.id === 'custom' || Boolean(p.values.model));
+        return `<button type="button" class="prov-tab" data-prov="${esc(p.id)}" aria-pressed="${p.id === selectedProviderId}">
+          <span class="dot ${ready ? 'ok' : p.keySource ? 'warn' : ''}"></span>
+          <span>${esc(p.name)}${!isTrans && p.id === settings.active ? ' · 默认' : ''}</span>
+        </button>`;
+      })
+      .join('');
+
+    const p = provById(selectedProviderId);
+    const v = p.values;
+    const isTrans = p.id === 'translator';
+    let formHtml = '';
+    if ('region' in v) {
+      const regOpts = p.id === 'qwen' ? { cn: '北京', intl: '新加坡' } : { cn: '中国大陆', intl: '国际站' };
+      formHtml += selectField('region', '区域', regOpts, v.region);
+    }
+    if (p.id === 'qwen') {
+      formHtml += input('workspace', '百炼业务空间 ID', v.workspace, '可选，留空使用 DashScope 公共地址');
+    }
+    if ('endpoint' in v) {
+      formHtml +=
+        input(
+          'endpoint',
+          isTrans ? 'Chat Completions 完整地址' : '完整接口地址',
+          v.endpoint,
+          isTrans ? 'https://…/v1/chat/completions' : 'http://127.0.0.1:…/v1/audio/speech',
+        ) +
+        '<p class="hint">仅使用你信任的服务。更换地址或区域会自动清除旧加密密钥，并暂停环境变量密钥自动回退直到你重新确认。</p>';
+    }
+    formHtml += input(
+      'model',
+      '默认模型标识',
+      v.model,
+      '输入服务支持的模型',
+      p.id === 'elevenlabs' ? 'list="elevenModels"' : '',
+    );
+    if (p.id === 'elevenlabs') {
+      formHtml +=
+        '<datalist id="elevenModels"><option>eleven_v4_turbo</option><option>eleven_v4</option><option>eleven_v3</option><option>eleven_multilingual_v2</option><option>eleven_flash_v2_5</option></datalist>' +
+        '<p class="hint">eleven_v4_turbo 走实时 WebSocket 接口，eleven_v4 等走常规 HTTP 接口；失败不自动重试。</p>';
+    }
+    if (isTrans) {
+      formHtml += area('glossary', '固定译名', v.glossary, '每行填写 原名=译名');
+    }
+    if (p.id === 'custom') {
+      const isRedactedTemplate = typeof v.body === 'string' && v.body.includes('[redacted]');
+      formHtml +=
+        pair(selectField('method', '请求方法', { POST: 'POST', GET: 'GET' }, v.method), input('header', '密钥请求头', v.header)) +
+        area(
+          'body',
+          '参数模板 / JSON',
+          isRedactedTemplate ? '' : v.body,
+          isRedactedTemplate ? '已保存自定义模板（脱敏预览：' + v.body + '；留空保留现有模板，或输入完整新 JSON 覆盖）' : '',
+        ) +
+        '<p class="hint box">模板支持 $text、$voice、$model 安全替换。请勿将密钥写入模板；非占位符字面量不会回传到界面。Authorization 会自动添加 Bearer 前缀。</p>' +
+        pair(
+          selectField('result', '音频返回方式', { binary: '音频文件', url: 'JSON 地址', base64: 'JSON Base64', hex: 'JSON 十六进制' }, v.result),
+          input('path', 'JSON 字段路径', v.path, '如 data.audio'),
+        );
+    }
+    const keyState =
+      p.keySource === 'windows'
+        ? '已使用 Windows DPAPI 加密保存在本机'
+        : p.keySource === 'environment'
+          ? '当前使用环境变量'
+          : p.envDetected && !p.allowEnv
+            ? '检测到环境变量密钥，但因地址/区域变更或清空操作已暂停自动使用'
+            : '尚未配置密钥';
+    formHtml += `<p class="hint box">${esc(keyState)}。支持环境变量 <span class="mono">${esc(p.env)}</span>。${settings.canStoreKey ? '在面板中保存时通过本地 app-only RPC 传入并以当前 Windows 账户 DPAPI 加密落盘；如需零宿主经手也可改用环境变量或本机浏览器设置页。' : '当前系统请通过环境变量配置密钥。'}</p>`;
+    if (settings.canStoreKey) {
+      formHtml +=
+        input('key', 'API 密钥', '', '留空保留现有密钥', 'type="password" autocomplete="new-password"') +
+        (p.keySource === 'windows' ? checkbox('clearKey', '清除本机加密密钥') : '');
+    }
+    if (p.envDetected && p.keySource !== 'windows') {
+      formHtml += checkbox('allowEnv', `允许当前服务配置使用环境变量 ${esc(p.env)}`, Boolean(p.allowEnv));
+    }
+    if (!isTrans) {
+      formHtml += checkbox('select', '设为全局默认语音服务', p.id === settings.active);
+    }
+
+    $('providersView').innerHTML = `
+      <div class="prov-tabs">${tabs}</div>
+      <form class="prov-panel" id="provForm" autocomplete="off">
+        ${formHtml}
+        <p id="provErr" class="hint" hidden></p>
+        <div class="prov-actions">
+          <button type="submit" class="primary" id="provSaveBtn">保存服务设置</button>
+        </div>
+      </form>`;
+
+    $('providersView').querySelectorAll('[data-prov]').forEach((btn) => {
+      btn.onclick = () => {
+        selectedProviderId = btn.dataset.prov;
+        renderProvidersView();
+      };
+    });
+
+    $('provForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $('provSaveBtn');
+      const data = new FormData(e.target);
+      const values = Object.fromEntries(Object.keys(v).map((k) => [k, String(data.get(k) ?? '')]));
+      btn.disabled = true;
+      btn.textContent = '保存中…';
+      try {
+        const allowEnvInput = e.target.elements.allowEnv;
+        const nextCfg = await rpc('save_provider', {
+          id: p.id,
+          values,
+          key: String(data.get('key') || '').trim(),
+          clearKey: data.has('clearKey'),
+          select: data.has('select'),
+          ...(allowEnvInput ? { allowEnv: data.has('allowEnv') } : {}),
+        });
+        adopt(nextCfg);
+        renderAll();
+        toast(`${p.name} 设置已保存到本机`);
+      } catch (err) {
+        toast(err?.message || String(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '保存服务设置';
+      }
+    };
+  }
+
+  function renderAll() {
+    updateLayoutMode();
+    sidebar();
+    if (view === 'characters') renderCharactersView();
+    else if (view === 'providers') renderProvidersView();
+    else {
+      renderInbox();
+      if (current && !shown.some((x) => x.id === current)) {
+        clearPlayer();
+      }
+    }
+    renderTrack();
+  }
+
+  function displaySide(open) {
+    $('side').classList.toggle('visible', open);
+    $('shade').hidden = !open;
+  }
+  const detail = (open) => $('detail').classList.toggle('visible', open && matchMedia('(max-width:780px)').matches);
+  matchMedia('(max-width:780px)').addEventListener('change', () => detail(false));
+  matchMedia('(max-width:1060px)').addEventListener('change', () => displaySide(false));
+  onBtn('menu', () => displaySide(true));
+  onBtn('shade', () => displaySide(false));
+  onBtn('closeDetail', () => detail(false));
+  onBtn('mini', () => detail(true));
+
+  for (const navId of ['views', 'charNav', 'groups']) {
+    onBtn(navId, (e) => {
+      const b = e.target.closest('[data-view]');
+      if (!b) return;
+      view = b.dataset.view;
+      $('search').value = '';
+      $('filter').value = '';
+      $('messages').scrollTop = 0;
+      displaySide(false);
+      renderAll();
+      if (isInboxView() && !current && shown.length) {
+        select(shown[0].id).catch(() => {});
+      }
+    });
+  }
+  const onFilterChange = () => {
+    if (!isInboxView()) return;
+    renderInbox();
+    if (current && !shown.some((x) => x.id === current)) {
+      clearPlayer();
+    }
+  };
+  $('search').oninput = onFilterChange;
+  $('filter').onchange = onFilterChange;
+
+  onBtn('messages', async (e) => {
+    const id = e.target.closest('article')?.dataset.id;
+    if (!id) return;
+    if (e.target.closest('.starButton')) return star(id);
+    if (e.target.closest('.msgPlay')) {
+      if (id === current) return togglePlay();
+      return select(id, true);
+    }
+    await select(id);
+    detail(true);
+  });
+
+  onBtn('charactersView', async (e) => {
+    const actBtn = e.target.closest('[data-act]');
+    if (!actBtn) return;
+    const cid = actBtn.closest('[data-char-id]')?.dataset.charId;
+    const ch = charById(cid);
+    if (!ch) return;
+    const act = actBtn.dataset.act;
+    if (act === 'edit-char') openCharacterDialog(ch);
+    else if (act === 'test-char') openComposeDialog(ch.id);
+    else if (act === 'view-char') {
+      view = 'char|' + ch.id;
+      renderAll();
+    } else if (act === 'del-char') {
+      dialog(
+        '删除角色配置',
+        hint(`确认删除角色「${esc(ch.name)}」（${esc(ch.id)}）的音色绑定吗？已保存的语音文件不会被删除。`),
+        '确认删除',
+        async () => {
+          const res = await rpc('delete_character', { id: ch.id });
+          adopt(res.state);
+          renderAll();
+          toast('已删除角色配置');
+        },
+      );
+    }
+  });
+
+  async function star(id) {
+    const old = rows.find((x) => x.id === id);
+    if (!old) return;
+    const item = await rpc('edit_note', { id, favorite: !old.favorite });
+    Object.assign(old, item);
+    renderAll();
+  }
+
+  function renderTrack() {
+    const x = selected();
+    $('placeholder').hidden = !!x;
+    for (const id of ['player', 'edit', 'download', 'deleteNoteBtn']) $(id).hidden = !x;
+    $('mini').hidden = !isInboxView() || !x;
+    if (!x) return;
+    $('trackTitle').textContent = $('miniName').textContent = x.title;
+    $('meta').textContent = [
+      x.characterName || x.character,
+      names[x.provider] || x.provider,
+      day(x) + ' ' + time(x),
+    ]
+      .filter(Boolean)
+      .join('  ·  ');
+    $('star').classList.toggle('faved', x.favorite);
+    $('star').setAttribute('aria-pressed', String(x.favorite));
+    $('currentGroup').textContent = x.folder || '未分组';
+    $('transcript').textContent = (showTags ? x.transcript : clean(x.transcript)) || '还没有文字稿，点右上角编辑即可添加。';
+    $('translation').textContent = x.translation;
+    $('translation').hidden = !x.translation;
+    $('showTags').hidden = !x.transcript || clean(x.transcript) === x.transcript;
+    $('showTags').textContent = showTags ? '隐藏标签' : '显示标签';
+    $('translate').hidden = !x.transcript || !!x.translation;
+    $('transcriptArea').hidden = $('toggleText').getAttribute('aria-expanded') === 'false';
+  }
+
+  let blobURL = null;
+  let loadNumber = 0;
+  let reloadSeq = 0;
+  let peaks = [];
+  let rate = 1;
+  let decoder = null;
+  const canvas = $('waveform');
+
+  function clearPlayer() {
+    loadNumber++;
+    try {
+      audio.pause();
+    } catch {}
+    if (blobURL) {
+      URL.revokeObjectURL(blobURL);
+      blobURL = null;
+    }
+    audio.removeAttribute('src');
+    try {
+      audio.load();
+    } catch {}
+    peaks = [];
+    current = null;
+    showTags = false;
+    $('play').innerHTML = icon('play');
+    $('play').setAttribute('aria-label', '播放');
+    $('play').disabled = false;
+    renderTrack();
+    draw();
+  }
+
+  function draw() {
+    const t = audio.currentTime || 0;
+    const d = Number.isFinite(audio.duration) ? audio.duration : selected()?.seconds;
+    $('elapsed').textContent = clock(t);
+    $('duration').textContent = clock(d);
+    const progress = d ? Math.min(1, t / d) : 0;
+    $('seek').value = String(Math.round(progress * 1000));
+    $('seek').setAttribute('aria-valuetext', clock(t) + ' / ' + clock(d));
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (!width || !height) return;
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext('2d');
+    const css = getComputedStyle(document.documentElement);
+    ctx.scale(scale, scale);
+    const bars = Math.max(20, Math.floor(width / 5));
+    for (let i = 0; i < bars; i++) {
+      const amp = peaks.length ? peaks[Math.floor((i * peaks.length) / bars)] : 0.1;
+      const h = 3 + amp * (height - 4);
+      ctx.fillStyle = css.getPropertyValue(i / bars < progress ? '--accent' : '--muted');
+      ctx.globalAlpha = i / bars < progress ? 1 : 0.41;
+      ctx.beginPath();
+      ctx.roundRect((i * width) / bars, (height - h) / 2, 3, h, 1.5);
+      ctx.fill();
+    }
+  }
+
+  async function decodeWave(blob, n) {
+    const cur = selected();
+    if (blob.size > MAX_WAVE_BYTES || (cur?.seconds && cur.seconds > MAX_WAVE_SECONDS)) return;
+    try {
+      decoder ??= new AudioContext();
+      const data = await decoder.decodeAudioData(await blob.arrayBuffer());
+      if (n !== loadNumber) return;
+      const pcm = data.getChannelData(0);
+      let max = 0.0001;
+      const raw = Array.from({ length: 160 }, (_, idx) => {
+        const start = Math.floor((idx * pcm.length) / 160);
+        const end = Math.floor(((idx + 1) * pcm.length) / 160);
+        let peak = 0;
+        for (let i = start; i < end; i += Math.max(1, Math.floor((end - start) / 1600))) {
+          peak = Math.max(peak, Math.abs(pcm[i]));
+        }
+        max = Math.max(max, peak);
+        return peak;
+      });
+      if (n !== loadNumber) return;
+      peaks = raw.map((x) => Math.pow(x / max, 0.65));
+      draw();
+    } catch {}
+  }
+
+  async function select(id, play = false) {
+    if (!id) {
+      clearPlayer();
+      if (isInboxView()) renderInbox();
+      return;
+    }
+    if (current === id && blobURL) {
+      if (play) await audio.play();
+      return;
+    }
+    const n = ++loadNumber;
+    try {
+      audio.pause();
+    } catch {}
+    if (blobURL) URL.revokeObjectURL(blobURL);
+    audio.removeAttribute('src');
+    try {
+      audio.load();
+    } catch {}
+    blobURL = null;
+    peaks = [];
+    current = id;
+    showTags = false;
+    if (isInboxView()) renderInbox();
+    renderTrack();
+    draw();
+    $('play').disabled = true;
+    try {
+      const blob = await fetchAudioBlob(id);
+      if (n !== loadNumber) return;
+      const nextUrl = URL.createObjectURL(blob);
+      if (n !== loadNumber) {
+        URL.revokeObjectURL(nextUrl);
+        return;
+      }
+      blobURL = nextUrl;
+      audio.src = blobURL;
+      audio.playbackRate = rate;
+      decodeWave(blob, n);
+      if (play) await audio.play();
+    } finally {
+      if (n === loadNumber) $('play').disabled = false;
+    }
+  }
+
+  async function togglePlay() {
+    if (!current) return;
+    if (!blobURL) return select(current, true);
+    if (!audio.paused) audio.pause();
+    else await audio.play();
+  }
+  function step(dir) {
+    if (!shown.length) return;
+    const i = shown.findIndex((x) => x.id === current);
+    return select(shown[i < 0 ? 0 : (i + dir + shown.length) % shown.length].id, !audio.paused);
+  }
+
+  for (const name of ['loadedmetadata', 'timeupdate', 'durationchange', 'ended']) audio.addEventListener(name, draw);
+  for (const name of ['play', 'pause']) {
+    audio.addEventListener(name, () => {
+      $('play').innerHTML = icon(audio.paused ? 'play' : 'pause');
+      $('play').setAttribute('aria-label', audio.paused ? '播放' : '暂停');
+      if (isInboxView()) renderInbox();
+    });
+  }
+  audio.onerror = () => {
+    if (blobURL) toast('当前环境无法播放此格式，可点击下载原文件。');
+  };
+  new ResizeObserver(draw).observe(canvas);
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  $('seek').oninput = (e) => {
+    if (Number.isFinite(audio.duration)) audio.currentTime = (audio.duration * Number(e.target.value)) / 1000;
+  };
+  onBtn('star', () => star(current));
+  onBtn('play', togglePlay);
+  onBtn('back', () => (audio.currentTime = Math.max(0, audio.currentTime - 15)));
+  onBtn('forward', () => {
+    if (Number.isFinite(audio.duration)) audio.currentTime = Math.min(audio.duration, audio.currentTime + 15);
+  });
+  onBtn('previous', () => step(-1));
+  onBtn('next', () => step(1));
+  onBtn('rate', () => {
+    const speeds = [1, 1.25, 1.5, 2, 0.75];
+    rate = speeds[(speeds.indexOf(rate) + 1) % speeds.length];
+    audio.playbackRate = rate;
+    $('rate').textContent = rate + '×';
+  });
+  onBtn('loop', () => {
+    audio.loop = !audio.loop;
+    $('loop').setAttribute('aria-pressed', String(audio.loop));
+  });
+  onBtn('download', () => {
+    if (!blobURL) return;
+    const x = selected();
+    const a = document.createElement('a');
+    a.href = blobURL;
+    a.download = x.title.replace(/[\\/:*?"<>|]/g, '-') + '.' + x.ext;
+    a.click();
+  });
+  onBtn('toggleText', () => {
+    $('toggleText').setAttribute('aria-expanded', String($('transcriptArea').hidden));
+    renderTrack();
+  });
+  onBtn('showTags', () => {
+    showTags = !showTags;
+    renderTrack();
+  });
+
+  async function reload(id = current) {
+    const seq = ++reloadSeq;
+    const all = [];
+    for (let offset = 0; ; offset += 250) {
+      const p = await rpc('list_notes', { limit: 250, offset });
+      if (seq !== reloadSeq) return;
+      all.push(...p.rows);
+      if (!p.rows.length || all.length >= p.total) break;
+    }
+    if (seq !== reloadSeq) return;
+    rows = all;
+    if (view.startsWith('folder|') && !rows.some((x) => 'folder|' + x.folder === view)) view = 'all';
+    if (view.startsWith('char|') && !charById(view.slice(5))) view = 'all';
+    renderAll();
+    if (!isInboxView()) return;
+    const next = shown.some((x) => x.id === id) ? id : shown[0]?.id || null;
+    if (next !== current) await select(next);
+  }
+
+  function adopt(cfg) {
+    settings = cfg;
+    for (const p of cfg.providers) names[p.id] = p.name;
+    const old = $('filter').value;
+    $('filter').innerHTML =
+      '<option value="">全部来源</option>' +
+      Object.entries(names)
+        .filter(([k]) => k !== 'translator')
+        .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`)
+        .join('');
+    $('filter').value = old;
+    setTheme(cfg.theme || (hostDarkPreference ? 'dark' : 'pine'));
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if ($('modal').open) return;
+    if (e.key === 'Escape') {
+      detail(false);
+      displaySide(false);
+    }
+    if (e.code === 'Space' && e.target === document.body && current && isInboxView()) {
+      e.preventDefault();
+      togglePlay().catch(() => toast('无法开始播放'));
+    }
+  });
+
+  const form = $('form');
+  const modal = $('modal');
+  const input = (key, label, value = '', placeholder = '', options = '') =>
+    `<label>${label}<input name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${options}></label>`;
+  const area = (key, label, value = '', placeholder = '', attr = '') =>
+    `<label>${label}<textarea name="${key}" placeholder="${esc(placeholder)}" ${attr}>${esc(value)}</textarea></label>`;
+  const selectField = (key, label, options, currentVal) =>
+    `<label>${label}<select name="${key}">${Object.entries(options)
+      .map(([k, v]) => `<option value="${esc(k)}" ${currentVal === k ? 'selected' : ''}>${esc(v)}</option>`)
+      .join('')}</select></label>`;
+  const checkbox = (key, label, checked = false) =>
+    `<label class="checkbox"><input name="${key}" type="checkbox" ${checked ? 'checked' : ''}>${label}</label>`;
+  const hint = (text) => `<p class="hint box">${text}</p>`;
+  const pair = (a, b) => `<div class="row">${a}${b}</div>`;
+
+  let submitForm;
+  let busy = false;
+  function dialog(title, source, label, action) {
+    $('save').disabled = false;
+    $('modalTitle').textContent = title;
+    $('fields').innerHTML = source;
+    $('error').hidden = true;
+    $('save').textContent = label;
+    submitForm = action;
+    if (!modal.open) modal.showModal();
+    $('fields').scrollTop = 0;
+  }
+  function closeModal() {
+    if (!busy) modal.close();
+  }
+  onBtn('cancel', closeModal);
+  onBtn('dismiss', closeModal);
+  modal.oncancel = (e) => {
+    if (busy) e.preventDefault();
+  };
+  modal.onclose = () => {
+    if (!modal.open) $('fields').replaceChildren();
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const data = new FormData(form);
+    const label = $('save').textContent;
+    busy = true;
+    $('error').hidden = true;
+    $('save').textContent = '处理中…';
+    const enabled = [...form.elements].filter((x) => !x.disabled);
+    enabled.forEach((x) => (x.disabled = true));
+    try {
+      await submitForm(data);
+      modal.close();
+    } catch (err) {
+      $('error').textContent = err?.message || String(err);
+      $('error').hidden = false;
+    } finally {
+      busy = false;
+      $('save').textContent = label;
+      enabled.forEach((x) => (x.disabled = false));
+    }
+  };
+
+  const folderField = (x) => input('folder', '分组', x, '输入新组名或选择已有分组', 'list="folderNames" maxlength="40"');
+  const charOptions = () => Object.fromEntries((settings?.characters || []).map((c) => [c.id, `${c.name} (${c.id})`]));
+  function defaultFolder() {
+    return view.startsWith('folder|') ? view.slice(7) : '';
+  }
+  function defaultCharId() {
+    return view.startsWith('char|') ? view.slice(5) : 'default';
+  }
+  function resetFilters() {
+    view = 'all';
+    $('search').value = '';
+    $('filter').value = '';
+    $('messages').scrollTop = 0;
+  }
+
+  function openCharacterDialog(existing = null) {
+    const activeProv = provById(settings.active);
+    const provChoices = {
+      '': `跟随全局默认（${activeProv?.name || settings.active}）`,
+      ...Object.fromEntries(settings.providers.filter((x) => x.id !== 'translator').map((x) => [x.id, x.name])),
+    };
+    const isEdit = Boolean(existing);
+    const initialProvider = existing?.provider || '';
+    const effectiveProv = initialProvider || settings.active;
+    const initialVoice = existing?.voices?.[effectiveProv] || existing?.voice || '';
+    const initialModel = existing?.models?.[effectiveProv] || existing?.model || '';
+    dialog(
+      isEdit ? `配置「${existing.name}」的音色` : '新增角色音色',
+      pair(
+        input('id', '角色标识 (ID)', existing?.id || '', '如 alice / assistant', isEdit ? 'readonly' : 'required maxlength="48"'),
+        input('name', '显示名称', existing?.name || '', '如 助手 / 角色名', 'required maxlength="48"'),
+      ) +
+        selectField('provider', '语音服务', provChoices, initialProvider) +
+        input('voice', '音色 ID（该角色的专属声音）', initialVoice, '从语音服务商控制台复制音色 ID', 'maxlength="200"') +
+        '<p id="charVoiceHint" class="hint"></p>' +
+        '<details><summary class="hint">高级选项（可选覆盖模型或添加备注）</summary>' +
+        input('model', '独立模型标识（留空跟随服务默认）', initialModel, '可选，留空沿用该服务默认模型', 'maxlength="200"') +
+        input('note', '角色备注', existing?.note || '', '可选，如声线特点简注', 'maxlength="120"') +
+        '</details>',
+      '保存角色',
+      async (data) => {
+        const res = await rpc('save_character', {
+          id: String(data.get('id') || '').trim(),
+          name: String(data.get('name') || '').trim(),
+          provider: String(data.get('provider') || ''),
+          voice: String(data.get('voice') || '').trim(),
+          model: String(data.get('model') || '').trim(),
+          note: String(data.get('note') || '').trim(),
+        });
+        adopt(res.state);
+        renderAll();
+        toast(`已保存「${res.character.name}」的音色配置`);
+      },
+    );
+    const updateHint = (fromChange = false) => {
+      const sel = form.elements.provider.value;
+      const eff = sel || settings.active;
+      const p = provById(eff);
+      if (fromChange && existing) {
+        form.elements.voice.value = existing.voices?.[eff] || '';
+        form.elements.model.value = existing.models?.[eff] || '';
+      }
+      $('charVoiceHint').textContent =
+        eff === 'qwen'
+          ? '通义千问留空时默认使用 Cherry；也可填入自己偏好的官方音色名或复刻音色 ID。'
+          : eff === 'custom'
+            ? '自定义 HTTP 将作为模板里的 $voice 变量传入。'
+            : `将提交给 ${p?.name || eff}（模型 ${p?.values?.model || '未填'}）作为该角色的固定音色。`;
+    };
+    form.elements.provider.onchange = () => updateHint(true);
+    updateHint(false);
+  }
+
+  onBtn('addCharBtn', () => openCharacterDialog(null));
+
+  onBtn('discoverBtn', async () => {
+    const res = await rpc('discover_characters');
+    const list = res?.candidates || [];
+    if (!list.length) {
+      toast('未在本机 ~/.gemini/config 中扫描到可导入的人设插件或主角色 Agent');
+      return;
+    }
+    const itemsHtml = list
+      .map(
+        (c) => `<label class="discover-item">
+          <input type="checkbox" name="pick" value="${esc(c.id)}" ${c.alreadyAdded ? 'disabled' : 'checked'}>
+          <div class="discover-meta">
+            <strong>${esc(c.name)} <span class="char-id mono">${esc(c.id)}</span></strong>
+            <small>${c.source === 'persona-plugin' ? '本机人设插件' : c.source === 'custom-agent' ? '独立 Custom Agent' : '人设插件 + Custom Agent'}${c.alreadyAdded ? ' · 已在列表中' : ''}</small>
+          </div>
+        </label>`,
+      )
+      .join('');
+    dialog(
+      '导入本机已装人设 / Agent',
+      hint('仅读取本机人设插件清单与角色名，不会触碰任何对话日志或私有记忆库。勾选后一键加入角色音色表：') + itemsHtml,
+      '导入所选角色',
+      async (data) => {
+        const picked = new Set(data.getAll('pick'));
+        const items = list.filter((c) => picked.has(c.id) && !c.alreadyAdded).map((c) => ({ id: c.id, name: c.name }));
+        if (!items.length) {
+          toast('没有新勾选的角色');
+          return;
+        }
+        const out = await rpc('import_characters', { items });
+        adopt(out.state);
+        renderAll();
+        toast(`已导入 ${out.added.length} 个角色，点击卡片即可配置音色`);
+      },
+    );
+  });
+
+  onBtn('edit', () => {
+    const x = selected();
+    if (!x) return;
+    dialog(
+      '编辑语音',
+      input('title', '标题', x.title, '', 'required maxlength="96"') +
+        pair(selectField('character', '所属角色', charOptions(), x.character), folderField(x.folder)) +
+        area('transcript', '文字稿', x.transcript) +
+        area('translation', '译文', x.translation, '选填') +
+        checkbox('favorite', '收藏这条语音', x.favorite),
+      '保存',
+      async (data) => {
+        await rpc('edit_note', {
+          id: x.id,
+          title: String(data.get('title') || ''),
+          character: String(data.get('character') || 'default'),
+          folder: String(data.get('folder') || ''),
+          favorite: data.has('favorite'),
+          transcript: String(data.get('transcript') || ''),
+          translation: String(data.get('translation') || ''),
+        });
+        await reload();
+        toast('修改已保存');
+      },
+    );
+  });
+
+  onBtn('deleteNoteBtn', () => {
+    const x = selected();
+    if (!x) return;
+    dialog(
+      '删除这条语音',
+      hint(`确认删除「${esc(x.title)}」及其本地音频文件吗？若音频文件被占用导致删除失败，系统会如实报错并保留记录。`),
+      '确认删除',
+      async () => {
+        await rpc('delete_note', { id: x.id });
+        clearPlayer();
+        detail(false);
+        await reload(null);
+        toast('已删除这条语音');
+      },
+    );
+  });
+
+  async function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+  }
+
+  onBtn('importBtn', () => {
+    dialog(
+      '导入本机录音',
+      hint('支持 MP3、WAV、M4A、FLAC、OGG，单条最大 32 MiB。原文件不会移动或上传。') +
+        '<label>选择本机音频<input type="file" name="file" accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg" required></label>' +
+        pair(selectField('character', '归属角色', charOptions(), defaultCharId()), folderField(defaultFolder())) +
+        input('title', '标题', '', '留空使用文件名', 'maxlength="96"') +
+        area('transcript', '文字稿', '', '可选，方便按内容搜索') +
+        checkbox('favorite', '同时加入收藏', view === 'starred'),
+      '导入本机',
+      async (data) => {
+        const file = data.get('file');
+        if (!file?.size || file.size > 32 * 1024 * 1024) throw new Error('请选择 32 MiB 以内的音频');
+        const noteMeta = {
+          character: String(data.get('character') || 'default'),
+          title: String(data.get('title') || '') || file.name.replace(/\.[^.]+$/, '').slice(0, 96),
+          folder: String(data.get('folder') || ''),
+          transcript: String(data.get('transcript') || ''),
+          favorite: data.has('favorite'),
+        };
+        const raw = await file.arrayBuffer();
+        let item;
+        const CHUNK_RAW = 2 * 1024 * 1024;
+        if (raw.byteLength <= CHUNK_RAW) {
+          item = await rpc('import_audio', { bytes: await arrayBufferToBase64(raw), note: noteMeta });
+        } else {
+          const totalChunks = Math.ceil(raw.byteLength / CHUNK_RAW);
+          let uploadId;
+          for (let i = 0; i < totalChunks; i++) {
+            const slice = raw.slice(i * CHUNK_RAW, (i + 1) * CHUNK_RAW);
+            const res = await rpc('import_audio', {
+              ...(uploadId ? { uploadId } : {}),
+              chunkIndex: i,
+              totalChunks,
+              chunk: await arrayBufferToBase64(slice),
+              ...(i === totalChunks - 1 ? { note: noteMeta } : {}),
+            });
+            uploadId = res.uploadId || uploadId;
+            if (res.done) item = res;
+          }
+        }
+        resetFilters();
+        await reload(item.id);
+        toast(item.reused ? '此音频已在留声匣中，未重复导入' : '已导入本机');
+      },
+    );
+  });
+
+  async function openComposeDialog(preCharId = defaultCharId()) {
+    adopt(await rpc('get_state'));
+    const provChoices = {
+      '': '使用角色绑定的服务',
+      ...Object.fromEntries(settings.providers.filter((x) => x.id !== 'translator').map((x) => [x.id, x.name])),
+    };
+    dialog(
+      '合成新语音',
+      area('text', '朗读内容', '', '只输入想读出来的文字', 'required rows="5" maxlength="4000"') +
+        '<details id="cues"><summary>语气与停顿标签</summary><div></div></details>' +
+        pair(selectField('character', '朗读角色', charOptions(), preCharId), selectField('provider', '语音服务（可选覆盖）', provChoices, '')) +
+        '<p id="plan" class="hint box"></p>' +
+        pair(input('title', '标题', '', '默认使用朗读内容开头', 'maxlength="96"'), folderField(defaultFolder())) +
+        checkbox('favorite', '加入收藏', view === 'starred') +
+        checkbox('fresh', '即使已有相同语音也重新合成（可能再次计费）'),
+      '提交合成',
+      async (data) => {
+        const provVal = String(data.get('provider') || '');
+        const result = await rpc('speak', {
+          text: String(data.get('text') || ''),
+          character: String(data.get('character') || 'default'),
+          ...(provVal ? { provider: provVal } : {}),
+          title: String(data.get('title') || ''),
+          folder: String(data.get('folder') || ''),
+          favorite: data.has('favorite'),
+          fresh: data.has('fresh'),
+        });
+        resetFilters();
+        await reload(result.id);
+        toast(result.reused ? '复用已有语音，未重新计费。' : '语音已存入留声匣');
+      },
+    );
+
+    const updatePlan = () => {
+      const ch = charById(form.elements.character.value) || settings.characters[0];
+      const overrideProv = form.elements.provider.value;
+      const effProvId = overrideProv || ch.effectiveProvider || settings.active;
+      const prov = provById(effProvId);
+      const v = prov.values;
+      const cuesDiv = $('cues').querySelector('div');
+      cuesDiv.innerHTML =
+        '<p class="hint">' +
+        esc(prov.cues.note) +
+        '</p>' +
+        prov.cues.samples.map((t) => `<button type="button" data-tag="${esc(t)}">${esc(t)}</button>`).join('');
+      cuesDiv.onclick = (e) => {
+        const tag = e.target.closest('button')?.dataset.tag;
+        if (!tag) return;
+        const ta = form.elements.text;
+        ta.setRangeText(tag, ta.selectionStart, ta.selectionEnd, 'end');
+        ta.focus();
+      };
+      const hasMap = ch.voices && Object.keys(ch.voices).length > 0;
+      const voice =
+        ch.voices?.[effProvId] ||
+        (!hasMap && (!ch.provider || ch.provider === effProvId) ? ch.voice : '') ||
+        prov.defaultVoice ||
+        '';
+      const model = (ch.models?.[effProvId] || v.model) || '';
+      const missingKey = !prov.keySource && !['custom', 'compatible'].includes(prov.id);
+      const missing = missingKey
+        ? `${prov.name} API 密钥`
+        : 'endpoint' in v && !v.endpoint
+          ? `${prov.name} 接口地址`
+          : !model && prov.id !== 'custom'
+            ? `${prov.name} 模型`
+            : !voice && prov.id !== 'custom'
+              ? `「${ch.name}」的 ${prov.name} 音色 ID`
+              : '';
+      $('plan').textContent = missing
+        ? `请先在左侧配置 ${missing}。`
+        : `${ch.name} · ${prov.name} (${model || '自定义模型'}${voice ? ' · 音色 ' + voice : ''})。提交后会向该服务发送朗读正文，可能计费。`;
+      $('save').disabled = Boolean(missing);
+    };
+    form.elements.character.onchange = updatePlan;
+    form.elements.provider.onchange = updatePlan;
+    updatePlan();
+  }
+
+  onBtn('composeBtn', () => openComposeDialog());
+
+  onBtn('translate', async () => {
+    const x = selected();
+    if (!x) return;
+    adopt(await rpc('get_state'));
+    const cfg = provById('translator').values;
+    if (!cfg.endpoint || !cfg.model) {
+      view = 'providers';
+      selectedProviderId = 'translator';
+      renderAll();
+      toast('请先填写中文翻译服务的接口地址与模型');
+      return;
+    }
+    dialog(
+      '翻译这条语音',
+      hint('只会发送这条语音的文字稿和固定译名。翻译服务可能计费，已有相同译文时会直接复用。') +
+        `<p>${esc(new URL(cfg.endpoint).host)} · ${esc(cfg.model)}</p><p class="hint">${esc(x.transcript.slice(0, 200))}</p>`,
+      '翻译成中文',
+      async () => {
+        await rpc('translate_note', { id: x.id });
+        $('toggleText').setAttribute('aria-expanded', 'true');
+        await reload();
+        toast('译文已保存');
+      },
+    );
+  });
+
+  function applyNavigation(sc) {
+    if (!sc || typeof sc !== 'object') return;
+    const locked = Boolean(settings?.lockedCharacter);
+    if (!locked && sc.tab === 'characters') view = 'characters';
+    else if (!locked && sc.tab === 'providers') view = 'providers';
+    else if (sc.character && charById(sc.character)) view = 'char|' + sc.character;
+    else if (sc.tab === 'inbox') view = 'all';
+    renderAll();
+    if (isInboxView()) {
+      const next = shown.some((x) => x.id === current) ? current : shown[0]?.id || null;
+      if (next !== current) select(next).catch(() => {});
+    }
+  }
+
+  window.addEventListener('securitypolicyviolation', () => {
+    toast('当前宿主安全策略限制了内嵌媒体或下载，可点左下角「浏览器打开」回听。');
+  });
+  window.addEventListener('pagehide', clearPlayer);
+
+  // MCP App JSON-RPC message listener (strictly bound to window.parent + locked origin)
+  if (isMcpMode) {
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent) return;
+      if (trustedOrigin && event.origin !== trustedOrigin) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+      if (msg.id !== undefined && !msg.method) {
+        if (msg.id === initReqId && !trustedOrigin && event.origin && event.origin !== 'null') {
+          trustedOrigin = event.origin;
+        }
+        const entry = mcpPending.get(msg.id);
+        if (!entry) return;
+        mcpPending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else entry.resolve(msg.result);
+        return;
+      }
+      if (msg.id !== undefined && msg.method) {
+        if (msg.method === 'ping') postMcp({ jsonrpc: '2.0', id: msg.id, result: {} });
+        else if (msg.method === 'ui/resource-teardown') {
+          clearPlayer();
+          postMcp({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else {
+          postMcp({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+        }
+        return;
+      }
+      if (msg.method === 'ui/notifications/host-context-changed') {
+        hostDarkPreference = msg.params?.theme === 'dark';
+        if (!settings?.theme) setTheme(hostDarkPreference ? 'dark' : 'pine');
+      } else if (msg.method === 'ui/notifications/tool-result') {
+        const sc = msg.params?.structuredContent;
+        if (settings) applyNavigation(sc);
+        else window.__pendingNav = sc;
+      }
+    });
+  }
+
+  (async () => {
+    try {
+      if (isMissingBrowserSession) {
+        $('messages').innerHTML =
+          '<div class="empty"><h2>缺少本机会话凭据</h2><p>请通过留声匣重新打开此页面（或在插件目录运行 node src/cli.mjs open）。</p></div>';
+        return;
+      }
+      if (isMcpMode) {
+        const init = await sendMcpReq('ui/initialize', {
+          appInfo: { name: 'voice-mailbox-panel', version: '1.0.0' },
+          appCapabilities: {},
+          protocolVersion: PROTOCOL_VERSION,
+        });
+        hostDarkPreference = init?.hostContext?.theme === 'dark';
+        postMcp({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
+        mcpReadyResolve();
+      } else {
+        mcpReadyResolve();
+      }
+      adopt(await rpc('get_state'));
+      await reload();
+      if (window.__pendingNav) {
+        applyNavigation(window.__pendingNav);
+        delete window.__pendingNav;
+      }
+      if (isHttpMode) {
+        setInterval(() => fetch('/api/ping', { headers: { 'X-Mailbox-Session': httpToken } }).catch(() => {}), 120000);
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !modal.open) {
+          rpc('get_state')
+            .then((cfg) => {
+              adopt(cfg);
+              return reload();
+            })
+            .catch(() => {});
+        }
+      });
+    } catch (err) {
+      $('messages').innerHTML = `<div class="empty"><h2>加载未完成</h2><p>${esc(err?.message || String(err))}</p></div>`;
+    }
+  })();
+})();
+</script>
+</body>
+</html>

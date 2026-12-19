@@ -7,8 +7,8 @@
 [![Platform](https://img.shields.io/badge/Platform-Google%20Antigravity-6366F1?style=flat-square)](#)
 [![Personas](https://img.shields.io/badge/Personas-Hajimi%20%7C%20XiaoKe-EC4899?style=flat-square)](#)
 [![Sidecar UI](https://img.shields.io/badge/Sidecar-Persona%20Hub-10B981?style=flat-square)](#)
-[![MCP App](https://img.shields.io/badge/MCP%20App-Environment%20Context%20%7C%20Persona%20Memory%20%7C%20Hajimi%20Memory-0EA5E9?style=flat-square)](#)
-[![Skill](https://img.shields.io/badge/Bundled%20Skills-persona--assistant%20%7C%20env%20%7C%20hajimi--memory-F59E0B?style=flat-square)](#-人设管理-skill)
+[![MCP App](https://img.shields.io/badge/MCP%20App-Environment%20Context%20%7C%20Persona%20Memory%20%7C%20Hajimi%20Memory%20%7C%20Voice%20Mailbox-0EA5E9?style=flat-square)](#)
+[![Skill](https://img.shields.io/badge/Bundled%20Skills-persona--assistant%20%7C%20env%20%7C%20hajimi--memory%20%7C%20voice--mailbox-F59E0B?style=flat-square)](#-人设管理-skill)
 
 </div>
 
@@ -24,6 +24,7 @@
 | [`environment-context/`](./environment-context) | **环境上下文** (`environment-context`) | Hooks + MCP App + Skill | 开启 | 保持提示前缀稳定的现实环境注入插件（时间、星期、三级容错天气、本机电源与设备信息）：默认**智能节流**按变化尾部追加完整替代快照，附带侧边栏 + 全局 MCP App 图形设置面板与 `/env` 技能，并支持独立 Custom Agent 按路径挂载。 |
 | [`persona-memory/`](./persona-memory) | **分角色本地记忆与控制台** (`persona-memory` v2.2) | MCP Server + Hooks + MCP App | 按需安装（仅需 Python 3.12+） | **零外部上游依赖**的自研原生 SQLite + FTS5（中文 2-gram + ASCII 倒排索引）与可选本地 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`，0 显存）分角色物理隔离长期记忆引擎：提供低延迟只读 IPC 主动线索召回、可选自动整理候选审校、缓存友好 `SessionStart` + `/compact` 恢复 Hook、交互式星图与冲突体检，以及直接挂在左侧导航栏的原生 MCP App 记忆控制台（数据 RPC 全标 `visibility:["app"]` 对模型隐身）。 |
 | [`hajimi-memory/`](./hajimi-memory) | **哈基米记忆屋** (`hajimi-memory` v1.0) | MCP Server + Hooks + MCP App + Skill | 按需安装（复用 `persona-memory` 内核） | 哈基米主智能体专属的本地主权长期记忆插件与「哈基米记忆屋」MCP App 面板：**永久关闭技术降权**、**全链路严禁私密区**、物理隔离于 `${PLUGIN_DATA}` 且自动打通 Antigravity 桌面端与 `agy` CLI 共享同一份主库；支持工程记忆溯源与验证新鲜度（`project` / `file_refs` / `git_commit` / `verification_status`）、实时只读召回模拟器、概念星图、上下文胶囊托盘、两阶段不可回退硬删（Tombstone）与 WAL 在线备份恢复。 |
+| [`voice-mailbox/`](./voice-mailbox) | **留声匣 · 多角色语音信箱** (`voice-mailbox` v1.0) | MCP Server + MCP App + Skill | 按需安装（零 npm 依赖，Node 22.13+） | 为 Antigravity 各个角色配置专属音色（支持一键扫描导入本机已装 `*-persona` 插件与主角色 Agent），直连 ElevenLabs / MiniMax / 通义千问 / MOSS / OpenAI 兼容 / 自定义 HTTP 六类语音服务；在对话流中原地渲染**内联语音波形播放器卡片**，并在左侧边栏与右侧辅助栏提供原生「留声匣」信箱与角色音色面板（支持桌面端与 `agy` CLI 共享主库、Windows DPAPI 本地加密密钥、IANA SSRF 防护与单角色硬隔离）。 |
 
 ---
 
@@ -207,6 +208,10 @@ foreach ($kv in $plugins.GetEnumerator()) {
 
 - [`persona-memory/`](./persona-memory)（v2.2）为自研零上游依赖原生 SQLite FTS5 + 可选本地 CPU ONNX 引擎（仅需 Python 3.12+ / 3.14 虚拟环境，无需克隆任何外部仓库），支持分角色物理隔离存储、只读 IPC 主动线索召回、可选自动整理候选与侧边栏 MCP App 控制台；按 [`persona-memory/README.md`](./persona-memory/README.md) 安装到 `~/.gemini/config/plugins/persona-memory/` 即可使用。
 - [`hajimi-memory/`](./hajimi-memory)（v1.0）面向 Antigravity 主对话中的哈基米搭档，复用同级 `persona-memory` 内核，永久关闭技术降权、全链路禁止私密区、物理隔离于 `${PLUGIN_DATA}` 并自动在桌面端与 `agy` CLI 间共享主库，附带「哈基米记忆屋」可视化 MCP App 面板与运维 Skill；按 [`hajimi-memory/README.md`](./hajimi-memory/README.md) 复制到 `~/.gemini/config/plugins/hajimi-memory/` 即可开箱即用。
+
+### 5. 多角色语音与留声匣面板（`voice-mailbox/` v1.0）
+
+- [`voice-mailbox/`](./voice-mailbox)（v1.0）为零 npm 依赖的本地多角色语音插件（基于 Node.js 22.13+ 内置 `node:sqlite` / `http` / `WebSocket`），每个角色绑定一种专属音色，支持一键扫描导入本机人设插件与主角色 Custom Agent，直连六类 TTS 服务并在对话中原地展示波形语音卡片，附带左侧边栏与右侧辅助栏「留声匣」MCP App 面板与本机浏览器兜底；按 [`voice-mailbox/README.md`](./voice-mailbox/README.md) 复制到 `~/.gemini/config/plugins/voice-mailbox/` 即可使用。
 
 ---
 

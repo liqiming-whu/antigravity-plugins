@@ -1,0 +1,17 @@
+{
+  "name": "voice-mailbox",
+  "displayName": "留声匣 · 多角色语音信箱 (Voice Mailbox)",
+  "version": "1.0.0",
+  "description": "为 Antigravity 各个角色配置专属音色，直连六类语音服务在对话中内联播放语音，并在侧边栏留声匣面板中集中整理、收藏、检索、导入与配置本机加密密钥。",
+  "author": {
+    "name": "liqiming-whu",
+    "url": "https://github.com/liqiming-whu"
+  },
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/liqiming-whu/antigravity-plugins",
+  "suggestedPrompts": [
+    "打开留声匣配置角色音色与语音服务",
+    "查看当前留声匣已配置的角色音色与语音服务状态",
+    "用当前角色的声音朗读一段简短的早安问候"
+  ]
+}
