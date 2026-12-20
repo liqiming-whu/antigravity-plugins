@@ -25,6 +25,7 @@
 | [`persona-memory/`](./persona-memory) | **分角色本地记忆与控制台** (`persona-memory` v2.2) | MCP Server + Hooks + MCP App | 按需安装（仅需 Python 3.12+） | **零外部上游依赖**的自研原生 SQLite + FTS5（中文 2-gram + ASCII 倒排索引）与可选本地 CPU ONNX（`Qwen3-Embedding-0.6B` / `BGE`，0 显存）分角色物理隔离长期记忆引擎：提供低延迟只读 IPC 主动线索召回、可选自动整理候选审校、缓存友好 `SessionStart` + `/compact` 恢复 Hook、交互式星图与冲突体检，以及直接挂在左侧导航栏的原生 MCP App 记忆控制台（数据 RPC 全标 `visibility:["app"]` 对模型隐身）。 |
 | [`hajimi-memory/`](./hajimi-memory) | **哈基米记忆屋** (`hajimi-memory` v1.0) | MCP Server + Hooks + MCP App + Skill | 按需安装（复用 `persona-memory` 内核） | 哈基米主智能体专属的本地主权长期记忆插件与「哈基米记忆屋」MCP App 面板：**永久关闭技术降权**、**全链路严禁私密区**、物理隔离于 `${PLUGIN_DATA}` 且自动打通 Antigravity 桌面端与 `agy` CLI 共享同一份主库；支持工程记忆溯源与验证新鲜度（`project` / `file_refs` / `git_commit` / `verification_status`）、实时只读召回模拟器、概念星图、上下文胶囊托盘、两阶段不可回退硬删（Tombstone）与 WAL 在线备份恢复。 |
 | [`voice-mailbox/`](./voice-mailbox) | **留声匣 · 多角色语音信箱** (`voice-mailbox` v1.0) | MCP Server + MCP App + Skill | 按需安装（零 npm 依赖，Node 22.13+） | 为 Antigravity 各个角色配置专属音色（支持一键扫描导入本机已装 `*-persona` 插件与主角色 Agent），直连 ElevenLabs / MiniMax / 通义千问 / MOSS / OpenAI 兼容 / 自定义 HTTP 六类语音服务；在对话流中原地渲染**内联语音波形播放器卡片**，并在左侧边栏与右侧辅助栏提供原生「留声匣」信箱与角色音色面板（支持桌面端与 `agy` CLI 共享主库、Windows DPAPI 本地加密密钥、IANA SSRF 防护与单角色硬隔离）。 |
+| [`inkscape-mcp/`](./inkscape-mcp) | **Inkscape MCP** (`inkscape-mcp`) | Skill + 全局 MCP 使用指南 | 按需安装 | 通过用户级 `mcp_config.json` 复用本机 Inkscape-Codex server，支持 live bridge、SVG 编辑与画布检查。插件不重复声明 server，避免同一 Inkscape 进程被多次启动。 |
 
 ---
 

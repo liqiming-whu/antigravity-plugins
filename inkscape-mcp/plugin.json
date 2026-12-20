@@ -1,0 +1,22 @@
+{
+  "name": "inkscape-mcp",
+  "displayName": "Inkscape MCP",
+  "version": "1.0.0",
+  "description": "本机 Inkscape 1.4.4 的 MCP 使用指南。工具服务器复用全局 mcp_config.json，插件本身不重复启动 Inkscape。",
+  "author": {
+    "name": "liqiming-whu",
+    "url": "https://github.com/liqiming-whu"
+  },
+  "repository": "https://github.com/liqiming-whu/antigravity-plugins",
+  "keywords": [
+    "inkscape",
+    "svg",
+    "mcp",
+    "design"
+  ],
+  "suggestedPrompts": [
+    "检查当前 Inkscape 实时桥接是否在线",
+    "在当前 Inkscape 文档里插入一段 SVG",
+    "把当前 Inkscape 画布栅格化并检查结果"
+  ]
+}
