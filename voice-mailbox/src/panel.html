@@ -449,6 +449,8 @@ dialog footer { justify-content: flex-end; padding: 14px 22px 18px; border-top: 
 #cues { font-size: 13px; color: var(--accent); }
 #cues summary { cursor: pointer; width: fit-content; }
 #cues .hint { margin: 8px 0 4px; }
+#cues .cue-group { margin-top: 6px; }
+#cues .cue-group .hint { display: inline; margin: 0 4px 0 0; }
 #cues button { font-size: 12px; background: var(--side); padding: 5px 9px; margin: 4px 5px 0 0; border-radius: 7px; }
 #cues button:hover { background: var(--tint); }
 #error { color: var(--danger); margin: 7px 22px 12px; font-size: 13px; }
@@ -1878,11 +1880,18 @@ dialog footer { justify-content: flex-end; padding: 14px 22px 18px; border-top: 
       const prov = provById(effProvId);
       const v = prov.values;
       const cuesDiv = $('cues').querySelector('div');
-      cuesDiv.innerHTML =
-        '<p class="hint">' +
-        esc(prov.cues.note) +
-        '</p>' +
-        prov.cues.samples.map((t) => `<button type="button" data-tag="${esc(t)}">${esc(t)}</button>`).join('');
+      const groups = Array.isArray(prov.cues.groups) && prov.cues.groups.length ? prov.cues.groups : null;
+      const buttonsHtml = groups
+        ? groups
+            .map(
+              (g) =>
+                `<div class="cue-group"><span class="hint">${esc(g.label)}：</span>` +
+                g.tags.map((t) => `<button type="button" data-tag="${esc(t)}">${esc(t)}</button>`).join('') +
+                '</div>',
+            )
+            .join('')
+        : prov.cues.samples.map((t) => `<button type="button" data-tag="${esc(t)}">${esc(t)}</button>`).join('');
+      cuesDiv.innerHTML = '<p class="hint">' + esc(prov.cues.note) + '</p>' + buttonsHtml;
       cuesDiv.onclick = (e) => {
         const tag = e.target.closest('button')?.dataset.tag;
         if (!tag) return;

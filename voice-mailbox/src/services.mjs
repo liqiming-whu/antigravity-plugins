@@ -15,57 +15,70 @@ const LEASE_TTL_MS = 180_000;
 const LEASE_RENEW_MS = 60_000;
 const UNCERTAIN_HOLD_MS = 600_000;
 
+const ELEVENLABS_TAG_GROUPS = [
+  { label: '停顿', tags: ['[pause]', '[short pause]', '[long pause]', '[hesitates]'] },
+  {
+    label: '情绪',
+    tags: [
+      '[excited]', '[happy]', '[sad]', '[angry]', '[tired]', '[nervous]', '[afraid]',
+      '[surprised]', '[curious]', '[mischievously]', '[sarcastic]', '[crying]',
+      '[disgusted]', '[sorrowful]', '[frustrated]', '[calm]', '[annoyed]', '[appalled]',
+      '[thoughtful]', '[regretful]', '[deadpan]', '[flatly]', '[playfully]',
+      '[cheerfully]', '[resigned]',
+    ],
+  },
+  {
+    label: '音量与语速',
+    tags: ['[whispers]', '[quietly]', '[softly]', '[shouts]', '[loudly]', '[slowly]', '[drawn out]', '[fast]', '[rushed]'],
+  },
+  {
+    label: '笑声与呼吸',
+    tags: [
+      '[laughs]', '[laughs harder]', '[starts laughing]', '[chuckles]', '[laughing]',
+      '[wheezing]', '[snorts]', '[sighs]', '[exhales]', '[exhales sharply]',
+      '[inhales deeply]', '[gasps]', '[clears throat]', '[gulps]', '[swallows]', '[stammers]',
+    ],
+  },
+];
+
+const MINIMAX_28_TAGS = [
+  '(laughs)', '(chuckle)', '(coughs)', '(clear-throat)', '(groans)', '(breath)',
+  '(pant)', '(inhale)', '(exhale)', '(gasps)', '(sniffs)', '(sighs)', '(snorts)',
+  '(burps)', '(lip-smacking)', '(humming)', '(hissing)', '(emm)', '(sneezes)',
+];
+
+const MINIMAX_EMOTIONS = ['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent', 'whisper'];
+
 export function directions(id, model) {
   descriptor(id);
   if (id === 'elevenlabs' && /^eleven_v[34]($|_)/.test(model)) {
     return {
-      samples: [
-        '[softly]',
-        '[playful]',
-        '[whispering]',
-        '[laughing]',
-        '[sighing]',
-        '[pause]',
-        '[excited]',
-        '[slowly]',
-        '[tired]',
-      ],
-      note: '使用英文方括号提示。音色和模型会影响表现，短句可先尝试标点。',
+      samples: ELEVENLABS_TAG_GROUPS.flatMap((g) => g.tags),
+      groups: ELEVENLABS_TAG_GROUPS,
+      example: '[softly] 过来。[short pause] 我在。',
+      note: '使用英文方括号 [tag] 提示；实测不在列表中的其他自然英文语气词也往往有效果。示例：[softly] 过来。[short pause] 我在。',
     };
   }
-  if (id === 'minimax' && model.startsWith('speech-2.8')) {
+  if (id === 'minimax' && (model === 'speech-2.8-hd' || model === 'speech-2.8-turbo' || model.startsWith('speech-2.8'))) {
     return {
-      samples: [
-        '(laughs)',
-        '(chuckle)',
-        '(sighs)',
-        '(breath)',
-        '(inhale)',
-        '(exhale)',
-        '(gasps)',
-        '(humming)',
-        '(sniffs)',
-        '(coughs)',
-        '(clear-throat)',
-        '(pant)',
-        '(groans)',
-        '(snorts)',
-        '(burps)',
-        '(lip-smacking)',
-        '(hissing)',
-        '(emm)',
-        '(sneezes)',
-      ],
-      note: '使用圆括号音效提示。不同模型版本可能有区别。',
+      samples: [...MINIMAX_28_TAGS],
+      groups: [{ label: '音效', tags: [...MINIMAX_28_TAGS] }],
+      example: '过来。(sighs) 我在。',
+      emotions: [...MINIMAX_EMOTIONS],
+      note: '适用于 speech-2.8-hd / speech-2.8-turbo，使用英文圆括号 (tag) 音效标签（实测表外部分语气提示亦可能有效果）。注：MiniMax 情绪不属正文标签，须由 voice_setting.emotion 传入（happy/sad/angry/fearful/disgusted/surprised/calm/fluent/whisper；fluent 与 whisper 仅支持 speech-2.6，2.8 不支持 whisper）。示例：过来。(sighs) 我在。',
     };
   }
-  if (id === 'moss' && model.startsWith('moss-tts-1.5-flash')) {
+  if (id === 'minimax') {
     return {
-      samples: ['[pause 0.8s]'],
-      note: '用具体秒数指定停顿。',
+      samples: [],
+      emotions: [...MINIMAX_EMOTIONS],
+      note: '正文圆括号音效标签适用于 speech-2.8-hd / speech-2.8-turbo；情绪由 voice_setting.emotion 传入（speech-2.6-hd/turbo 支持 fluent 与 whisper）。',
     };
   }
-  return { samples: [], note: '本型号没有内置标签提示，建议使用正常标点。' };
+  return {
+    samples: [],
+    note: 'Qwen、MOSS、OpenAI 兼容与自定义 HTTP 未定义统一的标签规范，标签列表为空，建议使用正常标点。',
+  };
 }
 
 function renderObject(obj, vars) {

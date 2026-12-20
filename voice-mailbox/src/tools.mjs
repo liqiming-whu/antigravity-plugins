@@ -200,7 +200,7 @@ export const PUBLIC_SPECS_WITH_UI = Object.freeze([
   makeSpec(
     'voice_tags',
     '查询语气与停顿标签',
-    '查询当前或指定语音服务支持的情绪/语气/停顿标签示例（如 ElevenLabs v3/v4、MiniMax speech-2.8、MOSS 1.5-flash）。',
+    '查询当前或指定语音服务支持的情绪/语气/停顿标签规范与示例（ElevenLabs v3/v4 用 [tag]，MiniMax speech-2.8 用 (tag)，Qwen/MOSS/兼容/自定义无统一规范；实测表外语气词亦可能生效）。',
     { provider: providerEnum },
     [],
     { readOnlyHint: true },

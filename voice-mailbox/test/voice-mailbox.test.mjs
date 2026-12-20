@@ -53,6 +53,7 @@ import {
 } from '../src/library.mjs';
 import { createVoiceMailboxServer } from '../src/mcp-server.mjs';
 import { startServer } from '../src/server.mjs';
+import { directions } from '../src/services.mjs';
 import { runSpeech, speak, speechPlan, translate } from '../src/services.mjs';
 import {
   ALL_SPECS_WITH_UI,
@@ -940,4 +941,33 @@ test('P0-01 zero-exemption hygiene scan catches synthetic secrets and confirms c
   ];
   const hits = scanTree(pluginRoot, genericPatterns);
   assert.deepEqual(hits, [], `Unexpected personal path or key literal: ${JSON.stringify(hits)}`);
+});
+
+test('directions() provides grouped ElevenLabs & MiniMax tags and empty lists for other providers', () => {
+  const el = directions('elevenlabs', 'eleven_v4_turbo');
+  assert.equal(el.groups.length, 4);
+  assert.ok(el.samples.includes('[short pause]'));
+  assert.ok(el.samples.includes('[mischievously]'));
+  assert.ok(el.samples.includes('[softly]'));
+  assert.ok(el.samples.includes('[clears throat]'));
+  assert.equal(el.example, '[softly] 过来。[short pause] 我在。');
+  assert.match(el.note, /不在列表/);
+
+  const mm28 = directions('minimax', 'speech-2.8-hd');
+  assert.equal(mm28.samples.length, 19);
+  assert.ok(mm28.samples.includes('(sighs)'));
+  assert.ok(mm28.samples.includes('(lip-smacking)'));
+  assert.equal(mm28.example, '过来。(sighs) 我在。');
+  assert.match(mm28.note, /voice_setting\.emotion/);
+  assert.match(mm28.note, /2\.8 不支持 whisper/);
+
+  for (const [id, model] of [
+    ['qwen', 'qwen3-tts-flash'],
+    ['moss', 'moss-tts-1.5-flash'],
+    ['compatible', 'tts-1'],
+    ['custom', ''],
+  ]) {
+    const d = directions(id, model);
+    assert.deepEqual(d.samples, [], `Expected empty tag list for ${id}`);
+  }
 });
