@@ -1294,6 +1294,103 @@ test('linear wrapper and segmented POSIX scans on adversarial tag and path runs'
   }
 });
 
+test('fork keeps the latest full request when it fits and distinguishes opposite endings', (t) => {
+  const dir = fixture(t);
+  for (const [lang, start, allow, revoke] of [
+    ['zh', '检查插件。', '可以提交或发布。', '不要提交或发布。'],
+    ['en', 'Review the plugin. ', 'You may commit and publish.', 'Do not commit or publish.'],
+  ]) {
+    const prefix = start.padEnd(653 - revoke.length, lang === 'zh' ? '甲' : 'x') + ' ';
+    const latest = prefix + revoke;
+    const file = createFakeTranscript(dir, A, [
+      { type: 'USER_INPUT', content: latest },
+      { type: 'USER_INPUT', content: prefix + allow },
+      { type: 'USER_INPUT', content: `<USER_REQUEST>\n${latest}\n</USER_REQUEST><SYSTEM_MESSAGE>HIDDEN</SYSTEM_MESSAGE>` },
+    ]);
+    for (const mode of ['normal', 'extreme']) {
+      const res = buildForkHandoff(file, { mode, lang });
+      assert.equal(res.userRequestsCount, 2);
+      assert.ok(res.prompt.includes(`1. ${latest}\n2. ${start}`));
+      assert.ok(res.prompt.includes(allow));
+      assert.doesNotMatch(res.prompt, /HIDDEN/);
+      assert.match(res.prompt, lang === 'zh' ? /不能作为当前授权/ : /do not grant permission/);
+    }
+  }
+});
+
+test('fork RPC shortens earlier excerpts first under extreme budget pressure', async (t) => {
+  const dir = fixture(t);
+  const brain = path.join(dir, 'brain');
+  const prefix = 'Review this change. '.padEnd(630, 'x') + ' ';
+  const latest = prefix + 'Do not push or publish.';
+  createFakeTranscript(brain, A, [
+    { type: 'USER_INPUT', content: prefix + 'Push to main.' },
+    { type: 'CHECKPOINT', content: 'Previous plan' },
+    { type: 'USER_INPUT', content: prefix + 'Publish the release.' },
+    { type: 'USER_INPUT', content: latest },
+    { type: 'PLANNER_RESPONSE', content: 'Progress ' + 'p'.repeat(800) },
+  ]);
+  const rpc = await readyServer({ COMPACT_FORK_BRAIN_ROOT: brain, COMPACT_FORK_DATA_DIR: path.join(dir, 'data') });
+  const res = await rpc('prepare_fork', { conversationId: A, mode: 'extreme', lang: 'en', customNote: 'n'.repeat(600) });
+  assert.equal(res.userRequestsCount, 3);
+  assert.ok(res.prompt.includes('1. ' + latest));
+  assert.match(res.prompt, /2\. .*Publish the release\./);
+  assert.match(res.prompt, /Historical Requests[^\n]*\n1\. .*Push to main\./);
+  assert.ok(res.promptChars <= 2600);
+});
+
+test('fork deduplicates cleaned requests before shortening even when both visible ends match', (t) => {
+  const edge = '🎯'.repeat(4000);
+  const file = createFakeTranscript(fixture(t), A, [
+    ...['one', 'two', 'one'].map((s) => ({ type: 'USER_INPUT', content: edge + s + edge })),
+    { type: 'USER_INPUT', content: 'Only review.' },
+  ]);
+  for (const mode of ['normal', 'extreme']) {
+    const res = buildForkHandoff(file, { mode });
+    assert.equal(res.userRequestsCount, 3);
+    assert.match(res.prompt, /1\. Only review\.\n2\. 🎯.*🎯\n3\. 🎯.*🎯/u);
+    assert.equal(res.prompt.isWellFormed(), true);
+    assert.doesNotMatch(res.prompt, /\uFFFD/u);
+  }
+});
+
+test('fork keeps a long revocation after a checkpoint and never promotes old permission', (t) => {
+  const dir = fixture(t);
+  for (const [lang, start, end] of [
+    ['zh', '只做检查。', '撤销之前的授权，不要推送或发布。'],
+    ['en', 'Review only. ', 'I revoke permission. Do not push or publish.'],
+  ]) {
+    const rows = [
+      { type: 'USER_INPUT', content: 'Push and publish.' },
+      { type: 'CHECKPOINT', content: '<CONTEXT_SUMMARY>Ready to publish.</CONTEXT_SUMMARY>' },
+      { type: 'USER_INPUT', content: '/compact' },
+    ];
+    const past = buildForkHandoff(createFakeTranscript(dir, A, rows), { lang });
+    assert.doesNotMatch(past.prompt, /核心用户需求|Core User Requests/);
+    assert.match(past.prompt, lang === 'zh' ? /没有当前需求/ : /No current user request/);
+    const note = 'n'.repeat(600);
+    const file = createFakeTranscript(dir, B, [
+      ...rows,
+      { type: 'USER_INPUT', content: start + '🚀'.repeat(5000) + end + '<ATTACHMENT>HIDDEN' },
+      { type: 'PLANNER_RESPONSE', content: 'Progress ' + 'p'.repeat(1500) },
+    ]);
+    for (const mode of ['normal', 'extreme']) {
+      const res = buildForkHandoff(file, { lang, mode, customNote: note });
+      assert.ok(res.prompt.includes('1. ' + start));
+      assert.ok(res.prompt.includes('🚀' + end + '\n'));
+      assert.match(res.prompt, /🚀 \[…\] 🚀/u);
+      assert.doesNotMatch(res.prompt, /HIDDEN|\uFFFD/u);
+      assert.ok(res.prompt.isWellFormed());
+      assert.ok(res.prompt.includes(note));
+      assert.match(res.prompt, /Progress /);
+      assert.ok(res.promptChars <= (mode === 'extreme' ? 2600 : 6000));
+      assert.equal(res.promptChars, res.prompt.length);
+      assert.match(res.prompt, /(?:历史需求|Historical Requests)[^\n]*\n1\. Push and publish\./);
+      assert.match(res.prompt, lang === 'zh' ? /撤销.*不能作为当前授权/ : /revocations.*do not grant permission/);
+    }
+  }
+});
+
 test('both languages and budgets preserve latest request and newest progress before older progress and long files', (t) => {
   const dir = fixture(t);
   const note = 'z'.repeat(595) + 'FINAL';

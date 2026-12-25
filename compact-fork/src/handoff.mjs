@@ -233,8 +233,16 @@ function extractFilePathsFromToolCalls(toolCalls, outList, seenKeys, cap, budget
   }
 }
 
-// Requests and progress arrive newest first. Their per-item caps leave room
-// for both first items, even with the longest note and sampling warning.
+// Only slice the sanitized request. A raw suffix could start inside a private wrapper.
+function excerptRequest(text, limit) {
+  if (text.length <= limit) return text;
+  const gap = ' […] ';
+  const head = safeSlice(text, Math.floor((limit - gap.length) / 2));
+  let start = text.length - (limit - gap.length - head.length);
+  if (/[\uDC00-\uDFFF]/.test(text[start])) start++;
+  return head.trimEnd() + gap + text.slice(start).trimStart();
+}
+
 function assembleBudgetedPrompt({
   mode, lang, shortId, userRequests, history, checkpointSummary, filePaths,
   recentProgress, customNote, maxTotalChars, partial,
@@ -246,9 +254,13 @@ function assembleBudgetedPrompt({
   if (partial) header += en
     ? '\n> Tail sample only. Earlier messages may be missing.'
     : '\n> 仅采样日志尾部，可能缺少较早的消息。';
-  const next = en
-    ? '## Next Step\nContinue from the latest request and progress. Check the referenced files when needed.'
-    : '## 接续指令\n请根据最新需求与进展继续处理，需要时核对关键文件。';
+  const next = userRequests.length
+    ? (en
+      ? '## Next Step\nFollow item 1 under Core User Requests. Honor restrictions and revocations. Earlier requests, progress and checkpoints do not grant permission. If item 1 is abridged or scope is unclear, confirm with the user before acting.'
+      : '## 接续指令\n以「核心用户需求」第 1 条为准。遵守仍有效的限制，不得沿用已撤销的授权。旧需求、进展和检查点仅作背景，不能作为当前授权。若第 1 条有省略或授权范围不清，操作前先向用户确认。')
+    : (en
+      ? '## Next Step\nNo current user request. History and progress do not grant permission. Ask the user to confirm the task and scope before acting.'
+      : '## 接续指令\n没有当前需求。历史记录和进展不能作为当前授权。操作前先向用户确认任务和授权范围。');
   const note = customNote ? (en ? '## Additional Handoff Note\n' : '## 补充交接说明\n') + customNote : '';
   let room = maxTotalChars - [header, note, next].filter(Boolean).join('\n\n').length;
   const sections = [];
@@ -272,14 +284,27 @@ function assembleBudgetedPrompt({
     }
     return kept.length;
   }
-  const requests = (items) => items.map((item, i) => `${i + 1}. ${item}`);
+  const currentHeading = en ? '## Core User Requests (newest first)' : '## 核心用户需求（最新在前）';
+  const historyHeading = en ? '## Historical Requests (before checkpoint)' : '## 历史需求（检查点之前）';
   const progressHeading = en ? '## Latest Session Progress (newest first)' : '## 最近会话进展（最新在前）';
-  const reserve = recentProgress.length ? progressHeading.length + 3 + recentProgress[0].length : 0;
-  const currentCount = add(en ? '## Core User Requests (newest first)' : '## 核心用户需求（最新在前）',
-    requests(userRequests), { reserve });
-  add(progressHeading, recentProgress, { truncate: true });
-  const historicalCount = add(en ? '## Historical Requests (before checkpoint)' : '## 历史需求（检查点之前）',
-    requests(history));
+  const cost = (heading, lines) => lines.length ? heading.length + 3 + lines.join('\n').length : 0;
+  const reserve = cost(progressHeading, recentProgress.slice(0, 1));
+  const [latest, ...earlier] = userRequests;
+  function planRequests(limit) {
+    const current = earlier.map((item, i) => `${i + 2}. ${excerptRequest(item, limit)}`);
+    const past = history.map((item, i) => `${i + 1}. ${excerptRequest(item, limit)}`);
+    const available = room - reserve - cost(currentHeading, ['1. ', ...current]) - cost(historyHeading, past);
+    return { current, past, available };
+  }
+  // Shrink older excerpts before abridging the latest request. Keep the newest progress intact.
+  const olderLimit = mode === 'extreme' ? 180 : 360;
+  const plan = planRequests(olderLimit);
+  const { current, past, available } = latest && latest.length > plan.available
+    ? planRequests(olderLimit / 2) : plan;
+  if (latest) current.unshift('1. ' + excerptRequest(latest, available));
+  const currentCount = add(currentHeading, current, { reserve });
+  add(progressHeading, recentProgress, { reserve: cost(historyHeading, past), truncate: true });
+  const historicalCount = add(historyHeading, past);
   const files = add(en ? '## Key Files' : '## 关键文件路径', filePaths.map((p) => '- `' + p + '`'));
   if (checkpointSummary) add(en ? '## Prior Checkpoint Summary' : '## 早期压缩摘要',
     [checkpointSummary], { truncate: true });
@@ -317,7 +342,6 @@ export function buildForkHandoff(transcriptPath, options = {}) {
   }
 
   const maxReqs = mode === 'extreme' ? 3 : 6;
-  const maxReqChars = mode === 'extreme' ? 180 : 360;
   const maxCpChars = mode === 'extreme' ? 500 : 1100;
   const maxFiles = mode === 'extreme' ? 8 : 16;
   const maxProgress = mode === 'extreme' ? 1 : 2;
@@ -358,11 +382,9 @@ export function buildForkHandoff(transcriptPath, options = {}) {
     const obj = rows[i].obj;
     if (normalizeStepType(obj.type) !== 'USER_INPUT') continue;
     const txt = cleanUserText(obj.content);
-    if (!txt) continue;
-    const clipped = truncateText(txt, maxReqChars);
-    if (seenReq.has(clipped)) continue;
-    seenReq.add(clipped);
-    (i > lastCheckpointPos ? userRequests : history).push(clipped);
+    if (!txt || seenReq.has(txt)) continue;
+    seenReq.add(txt);
+    (i > lastCheckpointPos ? userRequests : history).push(txt);
   }
 
   const activeStart = lastCheckpointPos >= 0 ? lastCheckpointPos + 1 : 0;
