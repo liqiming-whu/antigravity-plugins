@@ -1,0 +1,10 @@
+{
+  "name": "antigravity-compact-fork",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Antigravity right-side pane plugin for one-click /compact copy and official Fresh Session Fork handoff.",
+  "scripts": {
+    "test": "node --test test/compact-fork.test.mjs"
+  }
+}

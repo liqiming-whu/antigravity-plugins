@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "fork": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/src/mcp-server.mjs"],
+      "env": {
+        "COMPACT_FORK_PLUGIN_DATA": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="cfBg" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="cfStroke" x1="36" y1="28" x2="94" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CCFBF1"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#cfBg)"/>
+  <!-- Compress chevrons on left stem -->
+  <path d="M36 44L46 54L36 64" stroke="#E0E7FF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M92 44L82 54L92 64" stroke="#CCFBF1" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Fork branches -->
+  <path d="M64 96V64C64 54 54 48 48 39" stroke="url(#cfStroke)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M64 64C64 54 74 48 80 39" stroke="url(#cfStroke)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="64" cy="96" r="7" fill="#FFFFFF"/>
+  <circle cx="48" cy="36" r="7" fill="#FFFFFF"/>
+  <circle cx="80" cy="36" r="7" fill="#5EEAD4"/>
+</svg>

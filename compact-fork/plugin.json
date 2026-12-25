@@ -1,0 +1,17 @@
+{
+  "name": "compact-fork",
+  "displayName": "压缩与 Fork (Compact & Fork)",
+  "version": "1.0.0",
+  "description": "Lightweight right-side pane for Antigravity: one-click copy of normal/extreme /compact instructions (with custom-agent slashCommand chip support) and official Fresh Session Fork handoff.",
+  "author": {
+    "name": "liqiming-whu",
+    "url": "https://github.com/liqiming-whu"
+  },
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/liqiming-whu/antigravity-plugins",
+  "suggestedPrompts": [
+    "打开压缩与 Fork 侧边栏面板（/compact-fork）",
+    "我想把当前长对话 Fork 到一个干净的新会话继续做",
+    "帮我准备常规或极致 /compact 压缩指令"
+  ]
+}
