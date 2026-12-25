@@ -390,8 +390,8 @@ function openVerifiedAudioFd(box, row) {
   }
 }
 
-export function openSafeAudioStream(box, id) {
-  const row = note(box, id);
+export function openSafeAudioStream(box, id, lockedCharacter = '') {
+  const row = note(box, id, lockedCharacter);
   const { fd, size } = openVerifiedAudioFd(box, row);
   const stream = createReadStream(null, { fd, autoClose: true, start: 0, end: size - 1 });
   return { row, size, contentType: audioTypes[row.ext], stream };
@@ -402,9 +402,12 @@ function resolveCharacterName(db, charId) {
   return row?.name || charId || '默认角色';
 }
 
-export function note(box, id) {
+export function note(box, id, lockedCharacter = '') {
   check(idPattern.test(id), '语音编号无效');
-  const item = box.db.prepare('SELECT * FROM notes WHERE id=?').get(id);
+  const item = lockedCharacter
+    ? box.db.prepare('SELECT * FROM notes WHERE id=? AND character=?').get(id, lockedCharacter)
+    : box.db.prepare('SELECT * FROM notes WHERE id=?').get(id);
+  if (lockedCharacter) check(item, `当前会话仅允许访问角色「${lockedCharacter}」的语音记录`);
   check(item, '找不到这封语音');
   const { cache: _cache, ...meta } = item;
   return {
@@ -414,8 +417,8 @@ export function note(box, id) {
   };
 }
 
-export function playable(box, id, reused = false, { includeLocalPaths = true } = {}) {
-  const x = note(box, id);
+export function playable(box, id, reused = false, { includeLocalPaths = true, lockedCharacter = '' } = {}) {
+  const x = note(box, id, lockedCharacter);
   const { fd, path } = openVerifiedAudioFd(box, x);
   closeSync(fd);
   const base = {
@@ -440,8 +443,8 @@ export function playable(box, id, reused = false, { includeLocalPaths = true } =
   return base;
 }
 
-export function readAudioChunk(box, id, { offset = 0, chunkSize = 2 * 1024 * 1024 } = {}) {
-  const x = note(box, id);
+export function readAudioChunk(box, id, { offset = 0, chunkSize = 2 * 1024 * 1024, lockedCharacter = '' } = {}) {
+  const x = note(box, id, lockedCharacter);
   check(Number.isSafeInteger(offset) && offset >= 0, '无效的读取偏移');
   check(
     Number.isInteger(chunkSize) && chunkSize >= 1024 && chunkSize <= 4 * 1024 * 1024,
@@ -532,7 +535,7 @@ export function storeNote(
     } catch {}
     throw err;
   }
-  return note(box, id);
+  return note(box, id, charId);
 }
 
 export function importAudio(box, bytes, meta = {}) {
@@ -548,8 +551,9 @@ export function importAudio(box, bytes, meta = {}) {
       try {
         const { fd } = openVerifiedAudioFd(box, found);
         closeSync(fd);
+        const existing = note(box, found.id, charId);
         box.db.exec('COMMIT');
-        return { ...note(box, found.id), reused: true };
+        return { ...existing, reused: true };
       } catch {
         // Missing or unreadable file: continue scanning older intact duplicates
       }
@@ -609,8 +613,8 @@ export function editNote(box, params) {
   return note(box, id);
 }
 
-export function deleteNote(box, id) {
-  const existing = note(box, id);
+export function deleteNote(box, id, lockedCharacter = '') {
+  const existing = note(box, id, lockedCharacter);
   const filename = existing.id + '.' + existing.ext;
   const target = filePath(box, existing);
   assertNoSymlinkPath(target);
@@ -618,7 +622,7 @@ export function deleteNote(box, id) {
   // 1) Commit DB deletion + file cleanup intent atomically first (never leaves an unplayable ghost note)
   box.db.exec('BEGIN IMMEDIATE');
   try {
-    const delRes = box.db.prepare('DELETE FROM notes WHERE id=?').run(existing.id);
+    const delRes = box.db.prepare('DELETE FROM notes WHERE id=? AND character=?').run(existing.id, existing.character);
     check(delRes.changes > 0, '找不到这封语音');
     box.db
       .prepare('INSERT OR REPLACE INTO deleted_files(filename, created) VALUES(?, ?)')

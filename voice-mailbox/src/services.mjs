@@ -65,14 +65,14 @@ export function directions(id, model) {
       groups: [{ label: '音效', tags: [...MINIMAX_28_TAGS] }],
       example: '过来。(sighs) 我在。',
       emotions: [...MINIMAX_EMOTIONS],
-      note: '适用于 speech-2.8-hd / speech-2.8-turbo，使用英文圆括号 (tag) 音效标签（实测表外部分语气提示亦可能有效果）。注：MiniMax 情绪不属正文标签，须由 voice_setting.emotion 传入（happy/sad/angry/fearful/disgusted/surprised/calm/fluent/whisper；fluent 与 whisper 仅支持 speech-2.6，2.8 不支持 whisper）。示例：过来。(sighs) 我在。',
+      note: 'MiniMax 2.8 正文仅使用圆括号 (tag) 音效标签，例如 (sighs)。情绪属于底层 API，voice_speak 未开放，禁止传入 emotion 或 voice_setting。2.8 不支持 whisper。',
     };
   }
   if (id === 'minimax') {
     return {
       samples: [],
       emotions: [...MINIMAX_EMOTIONS],
-      note: '正文圆括号音效标签适用于 speech-2.8-hd / speech-2.8-turbo；情绪由 voice_setting.emotion 传入（speech-2.6-hd/turbo 支持 fluent 与 whisper）。',
+      note: '正文圆括号音效标签适用于 speech-2.8-hd / speech-2.8-turbo。情绪属于底层 API，voice_speak 未开放，禁止传入 emotion 或 voice_setting。',
     };
   }
   return {
@@ -348,7 +348,7 @@ export async function speak(box, params, deps = {}) {
       for (const old of rows) {
         if (old.character !== character.id) continue;
         try {
-          return playable(box, old.id, true, { includeLocalPaths });
+          return playable(box, old.id, true, { includeLocalPaths, lockedCharacter: character.id });
         } catch {
           // File missing on disk; continue checking earlier intact cached entries
         }
@@ -376,7 +376,7 @@ export async function speak(box, params, deps = {}) {
         cache,
         favorite: params.favorite ?? false,
       });
-      return playable(box, row.id, false, { includeLocalPaths });
+      return playable(box, row.id, false, { includeLocalPaths, lockedCharacter: character.id });
     },
     { allowUncertain: Boolean(params.fresh), leaseMs: deps.leaseMs ?? LEASE_TTL_MS },
   );
@@ -384,7 +384,7 @@ export async function speak(box, params, deps = {}) {
 
 export async function translate(box, id, deps = {}) {
   const { db } = box;
-  const row = note(box, id);
+  const row = note(box, id, deps.lockedCharacter);
   const snap = readProviderSnapshot(db, 'translator');
   const cfg = snap.cfg;
   check(row.transcript, '该语音没有文字稿');
@@ -428,9 +428,10 @@ export async function translate(box, id, deps = {}) {
       return { text };
     },
   );
+  // A shared mailbox can reassign the note while the translator is running.
   const saved = db
-    .prepare('UPDATE notes SET translation=? WHERE id=? AND transcript=? AND translation=?')
-    .run(answer.text, id, row.transcript, row.translation);
-  check(saved.changes, '翻译期间原文或译文已变化，旧结果没有覆盖新内容');
-  return note(box, id);
+    .prepare('UPDATE notes SET translation=? WHERE id=? AND character=? AND transcript=? AND translation=?')
+    .run(answer.text, id, row.character, row.transcript, row.translation);
+  check(saved.changes, '翻译期间角色、原文或译文已变化，旧结果没有覆盖新内容');
+  return note(box, id, deps.lockedCharacter);
 }

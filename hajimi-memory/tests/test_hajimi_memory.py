@@ -222,18 +222,61 @@ class TestHajimiIsolationAndRuntimeConfig(unittest.TestCase):
 
 
 class TestHajimiSovereignMemoryAndSecurity(unittest.TestCase):
-    def test_schema_contract_6_eager_4_lazy_1_app_only_and_zero_anyof(self) -> None:
+    def test_schema_contract_3_eager_7_lazy_1_app_only_and_zero_anyof(self) -> None:
         self.assertEqual(len(PUBLIC_TOOLS_WITH_UI), 10)
         self.assertEqual(len(ALL_TOOLS_WITH_UI), 11)
         eager = [t["name"] for t in PUBLIC_TOOLS_WITH_UI if (t.get("_meta") or {}).get("antigravity/alwaysLoad") is True]
         lazy = [t["name"] for t in PUBLIC_TOOLS_WITH_UI if (t.get("_meta") or {}).get("antigravity/alwaysLoad") is not True]
-        self.assertEqual(len(eager), 6)
-        self.assertEqual(len(lazy), 4)
+        self.assertEqual(eager, ["hajimi_memory_boot", "hajimi_memory_search", "hajimi_memory_read"])
+        self.assertCountEqual(lazy, [
+            "hajimi_open_panel", "hajimi_memory_remember", "hajimi_memory_revise",
+            "hajimi_memory_purge", "hajimi_memory_maintain", "hajimi_memory_config",
+            "hajimi_memory_candidates",
+        ])
+        panel_meta = {
+            "ui": {"resourceUri": PANEL_APP_URI},
+            "ui/resourceUri": PANEL_APP_URI,
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "哈基米记忆屋", "hideFloatingComposer": True},
+                    {"type": "global", "title": "哈基米记忆屋"},
+                ]
+            },
+        }
+        for tools, ui in ((PUBLIC_TOOLS_WITH_UI, True), (PUBLIC_TOOLS_NO_UI, False)):
+            self.assertCountEqual([tool["name"] for tool in tools], eager + lazy)
+            for tool in tools:
+                if tool["name"] in eager:
+                    self.assertEqual(tool["_meta"], {"antigravity/alwaysLoad": True})
+                    self.assertIs(tool["_meta"]["antigravity/alwaysLoad"], True)
+                elif ui and tool["name"] == "hajimi_open_panel":
+                    self.assertEqual(tool["_meta"], panel_meta)
+                else:
+                    self.assertNotIn("_meta", tool)
+        app_tool = next(t for t in ALL_TOOLS_WITH_UI if t["name"] == "hajimi_app_rpc")
+        self.assertEqual(app_tool["_meta"], {"ui": {"visibility": ["app"]}})
         for tool in ALL_TOOLS_WITH_UI + PUBLIC_TOOLS_NO_UI:
             raw = json.dumps(tool["inputSchema"], ensure_ascii=False)
             self.assertNotIn('"anyOf"', raw, f"anyOf found in {tool['name']}")
             self.assertNotIn('""', raw.replace('"description": ""', ""), f"empty enum in {tool['name']}")
             self.assertNotIn('"private"', raw, f"'private' leaked into schema of {tool['name']}")
+
+    def test_no_ui_panel_returns_state_without_claiming_to_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            _, app = _make_service(Path(td))
+            _init_ui(app, with_ui=False)
+            tools = app.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+            self.assertEqual(tools, PUBLIC_TOOLS_NO_UI)
+            panel = next(t for t in tools if t["name"] == "hajimi_open_panel")
+            self.assertIn("不支持 UI", panel["description"])
+            is_err, payload = _call_tool(app, "hajimi_open_panel", {"tab": "library"})
+            self.assertFalse(is_err)
+            self.assertIs(payload["opened"], False)
+            self.assertIs(payload["ui_available"], False)
+            self.assertIn("未打开", payload["message"])
+            self.assertIn("db_state", payload)
+            self.assertIn("panel_view_state", payload)
+            self.assertIn("session_scope", payload)
 
     def test_p05_no_private_everywhere_including_sqlite_triggers_and_ipc(self) -> None:
         with tempfile.TemporaryDirectory() as td:

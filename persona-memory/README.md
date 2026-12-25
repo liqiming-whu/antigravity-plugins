@@ -17,7 +17,7 @@
 2. **架构级零外网请求（Zero Outbound HTTP）**
    - 引擎内部不存在任何第三方远程 LLM / Embedding / 遥测 HTTP 客户端，且不落盘原始对话用户/助手消息。
    - 仅支持 `local-onnx`（纯本地 CPU 单次向量推理）或 `offline`（纯 FTS5 / 别名 / Tag / 共读检索），引擎自身不向任何外部服务发送网络请求。
-   - *隐私边界说明*：对话中由面向模型的 `memory_*` MCP 工具或 `session-hook.mjs` 返回给宿主的记忆摘要会正常进入宿主模型的对话上下文；而侧边栏控制台的 17 个 `visibility: ["app"]` 数据 RPC 仅在本地 UI 面板内流转，绝不暴露给任何 LLM。
+   - *隐私边界说明*：对话中由面向模型的 `memory_*` MCP 工具或 `session-hook.mjs` 返回给宿主的记忆摘要会正常进入宿主模型的对话上下文；侧边栏通过 1 个 `visibility: ["app"]` 分发工具 `pm_app_rpc` 调用 27 个内部操作，响应仅供面板使用。
 3. **原生 SQLite FTS5 + 可插拔纯 CPU ONNX 混合检索（0 GPU 显存占用）**
    - 词法层采用 SQLite FTS5 `unicode61` 配合确定性中文 2-gram 与 ASCII 分词，无空格中文长句与精确词组均走 O(log N) 倒排索引。
    - 桌面端语义层推荐 **`Qwen3-Embedding-0.6B` INT8 ONNX**（`CPUExecutionProvider`，EOS + last-token pooling，0 显卡显存占用，单次写库严格仅计算一次富文本向量，中文评测 Top-1 100%、中位延迟约 43 ms）。
@@ -27,7 +27,7 @@
    - 仅在 `SessionStart`（新会话）或检测到 Antigravity `/compact` 生成新 `CHECKPOINT` 时注入一次轻提醒，所有普通回合返回 `{}`，保护 Prompt Cache 前缀命中率。
 5. **原生 Antigravity 侧边栏 MCP App 控制台（零端口、模型隐身）**
    - 直接挂载至 Antigravity 左侧导航栏（`global`）与右侧辅助栏 `+` 菜单（`aux_pane`）。
-   - 仅向模型暴露 1 个 0 参数入口工具 `pm_open_console`（绝不向对话上下文回传任何角色记忆正文），全部 17 个多角色数据读写、星图、冲突检查、快照审批/回滚、彻底遗忘（Hard Purge）与 WAL 在线备份恢复 RPC 均标 `visibility: ["app"]`，**对所有 AI 模型完全隐身**。
+   - 仅向模型暴露 1 个 0 参数入口工具 `pm_open_console`（绝不向对话上下文回传任何角色记忆正文），另有 1 个仅供面板调用的 `pm_app_rpc`，分发 27 个内部操作，涵盖多角色读写、星图、冲突检查、快照审批与回滚、彻底遗忘、WAL 在线备份恢复和整理候选审校等。
    - 另附独立本地回环 Web 控制台 `run_console.py`（仅监听 `127.0.0.1`，带随机一次性令牌 + `HttpOnly SameSite=Strict` Cookie + `X-CSRF-Token` + Host 白名单防 DNS Rebinding）。
 
 ---

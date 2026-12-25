@@ -59,10 +59,13 @@ export const APP_RPC_ACTIONS = Object.freeze([
   'open_browser',
 ]);
 
-const META_PANEL = Object.freeze({
-  'antigravity/alwaysLoad': true,
+const META_LOCKED_PANEL = Object.freeze({
   ui: { resourceUri: PANEL_APP_URI },
   'ui/resourceUri': PANEL_APP_URI,
+});
+
+const META_PANEL = Object.freeze({
+  ...META_LOCKED_PANEL,
   'com.google.antigravity/ui': {
     entrypoints: [
       { type: 'aux_pane', title: '留声匣', hideFloatingComposer: true },
@@ -72,13 +75,8 @@ const META_PANEL = Object.freeze({
 });
 
 const META_PLAYER = Object.freeze({
-  'antigravity/alwaysLoad': true,
   ui: { resourceUri: PLAYER_APP_URI },
   'ui/resourceUri': PLAYER_APP_URI,
-});
-
-const META_EAGER = Object.freeze({
-  'antigravity/alwaysLoad': true,
 });
 
 const META_APP_ONLY = Object.freeze({
@@ -145,7 +143,7 @@ export const PUBLIC_SPECS_WITH_UI = Object.freeze([
       },
     },
     [],
-    { readOnlyHint: true, meta: META_EAGER },
+    { readOnlyHint: true },
   ),
   makeSpec(
     'voice_speak',
@@ -160,7 +158,7 @@ export const PUBLIC_SPECS_WITH_UI = Object.freeze([
       },
       character: {
         type: 'string',
-        description: '角色 ID 或名称（留空则使用默认角色 default；独立角色 Agent 应始终传入自己的角色 ID）。',
+        description: '角色 ID 或名称。省略时单角色实例使用锁定的角色 ID，未锁定实例使用 default。',
       },
       title: {
         type: 'string',
@@ -195,7 +193,7 @@ export const PUBLIC_SPECS_WITH_UI = Object.freeze([
       limit: { type: 'integer', minimum: 1, maximum: 30 },
     },
     [],
-    { readOnlyHint: true, meta: META_EAGER },
+    { readOnlyHint: true },
   ),
   makeSpec(
     'voice_tags',
@@ -271,6 +269,18 @@ export const APP_ONLY_SPECS = Object.freeze([
 
 export const ALL_SPECS_WITH_UI = Object.freeze([...PUBLIC_SPECS_WITH_UI, ...APP_ONLY_SPECS]);
 
+// Only the global instance registers sidebar entries. Keep both App resource bindings.
+export function mailboxToolSpecs(isUiClient, lockedCharacter) {
+  const specs = isUiClient ? ALL_SPECS_WITH_UI : PUBLIC_SPECS_NO_UI;
+  if (!lockedCharacter) return specs;
+  return specs.map((spec) => {
+    if (spec.name !== 'voice_open_mailbox') return spec;
+    return isUiClient
+      ? { ...spec, _meta: META_LOCKED_PANEL, description: '打开当前锁定角色的留声匣面板。' }
+      : { ...spec, description: '查询当前锁定角色的留声匣状态，当前客户端不支持面板。' };
+  });
+}
+
 function validateToolArgs(schema, args) {
   allowed(args, Object.keys(schema.properties));
   for (const k of schema.required || []) {
@@ -305,17 +315,29 @@ export function getLockedCharacter(env = process.env) {
 export function assertAllowedCharacter(locked, requested) {
   if (!locked) return requested;
   if (!requested) return locked;
-  const norm = String(requested).trim().toLowerCase();
+  const norm = normalizeCharacterId(requested);
   check(norm === locked, `当前会话已锁定仅可使用角色「${locked}」的语音服务`);
   return locked;
 }
 
 export function assertNoteAuthorized(box, id, locked) {
-  const existing = note(box, id);
-  if (locked) {
-    check(existing.character === locked, `当前会话仅允许访问角色「${locked}」的语音记录`);
+  return note(box, id, locked);
+}
+
+function editAuthorizedNote(box, args, locked) {
+  if (!locked) return editNote(box, args);
+  if (args.character !== undefined) assertAllowedCharacter(locked, args.character);
+  // A global instance can reassign a note. Check and edit in the same transaction.
+  box.db.exec('BEGIN IMMEDIATE');
+  try {
+    assertNoteAuthorized(box, args.id, locked);
+    const updated = editNote(box, args);
+    box.db.exec('COMMIT');
+    return updated;
+  } catch (error) {
+    box.db.exec('ROLLBACK');
+    throw error;
   }
-  return existing;
 }
 
 export function buildPanelState(db, { lockedCharacter = '' } = {}) {
@@ -458,8 +480,8 @@ export async function callAppRpc(box, action, payload = {}, deps = {}) {
 
     case 'get_audio':
       allowed(payload, ['id', 'offset', 'chunkSize']);
-      assertNoteAuthorized(box, payload.id, locked);
       return readAudioChunk(box, payload.id, {
+        lockedCharacter: locked,
         offset: payload.offset ?? 0,
         chunkSize: payload.chunkSize ?? 2 * 1024 * 1024,
       });
@@ -517,7 +539,7 @@ export async function callAppRpc(box, action, payload = {}, deps = {}) {
         character: result.character,
         characterName: result.characterName,
         reused: result.reused,
-        note: note(box, result.id),
+        note: note(box, result.id, locked),
       };
     }
 
@@ -526,26 +548,17 @@ export async function callAppRpc(box, action, payload = {}, deps = {}) {
       return uploader.handleImport(box, payload, { lockedCharacter: locked });
     }
 
-    case 'edit_note': {
-      if (locked) {
-        assertNoteAuthorized(box, payload.id, locked);
-        if (payload.character !== undefined) {
-          assertAllowedCharacter(locked, payload.character);
-        }
-      }
-      return editNote(box, payload);
-    }
+    case 'edit_note':
+      return editAuthorizedNote(box, payload, locked);
 
     case 'delete_note': {
       allowed(payload, ['id']);
-      assertNoteAuthorized(box, payload.id, locked);
-      return deleteNote(box, payload.id);
+      return deleteNote(box, payload.id, locked);
     }
 
     case 'translate_note': {
       allowed(payload, ['id']);
-      assertNoteAuthorized(box, payload.id, locked);
-      return translate(box, payload.id, deps);
+      return translate(box, payload.id, { ...deps, lockedCharacter: locked });
     }
 
     case 'set_theme': {
@@ -594,8 +607,9 @@ export async function callTool(box, name, args = {}, deps = {}) {
           activeProvider: st.active,
           characterCount: st.characters.length,
           totalNotes: st.notes,
-          message:
-            '当前客户端不支持 MCP App 面板。请在插件目录运行 `node src/cli.mjs open`（或 `node src/cli.mjs serve`）在本机浏览器打开留声匣。',
+          message: locked
+            ? '当前客户端不支持 MCP App 面板，仅返回锁定角色的留声匣状态。'
+            : '当前客户端不支持 MCP App 面板。请在插件目录运行 `node src/cli.mjs open`（或 `node src/cli.mjs serve`）在本机浏览器打开留声匣。',
         };
       }
       return {
@@ -606,7 +620,9 @@ export async function callTool(box, name, args = {}, deps = {}) {
         activeProvider: st.active,
         characterCount: st.characters.length,
         totalNotes: st.notes,
-        message: '已打开留声匣面板。可在侧边栏或全局视图中播放语音、配置角色音色与服务密钥。',
+        message: locked
+          ? '已打开当前锁定角色的留声匣面板。'
+          : '已打开留声匣面板。可在侧边栏或全局视图中播放语音、配置角色音色与服务密钥。',
       };
     }
 
@@ -652,7 +668,7 @@ export async function callTool(box, name, args = {}, deps = {}) {
         };
         if (!isUiClient) {
           try {
-            entry.fileUrl = playable(box, x.id, true, { includeLocalPaths: true }).fileUrl;
+            entry.fileUrl = playable(box, x.id, true, { includeLocalPaths: true, lockedCharacter: locked }).fileUrl;
           } catch {}
         }
         return entry;
@@ -661,13 +677,7 @@ export async function callTool(box, name, args = {}, deps = {}) {
     }
 
     case 'voice_edit': {
-      if (locked) {
-        assertNoteAuthorized(box, args.id, locked);
-        if (args.character !== undefined) {
-          assertAllowedCharacter(locked, args.character);
-        }
-      }
-      const updated = editNote(box, args);
+      const updated = editAuthorizedNote(box, args, locked);
       return {
         id: updated.id,
         title: updated.title,

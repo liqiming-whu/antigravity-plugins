@@ -100,6 +100,17 @@ class McpAppConsoleTestSuite(unittest.TestCase):
         non_ui.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         non_ui_tools = non_ui.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual([t["name"] for t in non_ui_tools], ["pm_open_console"])
+        self.assertNotIn("_meta", non_ui_tools[0])
+        self.assertIn("不支持 UI", non_ui_tools[0]["description"])
+        result = non_ui.handle_message({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "pm_open_console", "arguments": {}},
+        })["result"]
+        self.assertEqual(result["structuredContent"], {
+            "ok": True, "opened": False, "ui_available": False,
+            "offline_policy": "offline-by-default-opt-in-external-digest",
+        })
+        self.assertIn("未打开", result["content"][0]["text"])
         blocked = non_ui.handle_message(
             {
                 "jsonrpc": "2.0",
@@ -244,6 +255,7 @@ class McpAppConsoleTestSuite(unittest.TestCase):
 
             # pm_open_console MUST NEVER leak any character memory text into model-visible result
             opened = call("pm_open_console", {})
+            self.assertIs(opened["structuredContent"]["opened"], True)
             opened_dump = json.dumps(opened, ensure_ascii=False)
             self.assertNotIn("SECRET_ALPHA_441", opened_dump)
             self.assertNotIn("SECRET_BETA_882", opened_dump)

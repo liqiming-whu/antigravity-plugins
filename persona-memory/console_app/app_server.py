@@ -99,7 +99,11 @@ PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
 ]
 
 PUBLIC_TOOLS_NO_UI: list[dict[str, Any]] = [
-    {k: v for k, v in t.items() if k != "_meta"} for t in PUBLIC_TOOLS_WITH_UI
+    {
+        **{k: v for k, v in t.items() if k != "_meta"},
+        "description": "查询记忆控制台的离线策略。当前客户端不支持 UI，无法打开控制台。",
+    }
+    for t in PUBLIC_TOOLS_WITH_UI
 ]
 
 APP_RPC_ACTIONS: tuple[str, ...] = (
@@ -268,16 +272,16 @@ class PersonaConsoleAppServer:
             # Never leak any character memories into model-visible tool results!
             payload = {
                 "ok": True,
-                "opened": True,
+                "opened": self._client_supports_ui,
                 "offline_policy": "offline-by-default-opt-in-external-digest",
             }
+            if self._client_supports_ui:
+                text = "本地多角色记忆控制台已打开（所有角色记忆数据仅在隔离面板内读取，不注入当前对话；默认离线，仅在手动启用外接副模型整理时连网）。"
+            else:
+                payload["ui_available"] = False
+                text = "当前客户端不支持 UI，未打开记忆控制台。默认离线，仅在手动启用外接副模型整理时连网。"
             return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "本地多角色记忆控制台已打开（所有角色记忆数据仅在隔离面板内读取，不注入当前对话；默认离线，仅在手动启用外接副模型整理时连网）。",
-                    }
-                ],
+                "content": [{"type": "text", "text": text}],
                 "structuredContent": payload,
             }
 

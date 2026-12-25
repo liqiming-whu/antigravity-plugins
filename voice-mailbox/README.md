@@ -62,12 +62,14 @@ cp -R ./voice-mailbox ~/.gemini/config/plugins/voice-mailbox
 
 ## 独立 Custom Agent 单角色隔离（可选）
 
-对于开启 `inheritMcp: true` 的独立角色 Custom Agent，可在角色说明中约定调用 `voice_speak` 与 `voice_find` 时仅传入自己的 `character` 标识；若需要服务端硬隔离（单个 MCP 实例仅允许访问一个角色，禁止读写其他角色记录及修改全局服务配置），可在独立 `mcpServers` 配置中注入环境变量：
+为独立角色在 `mcpServers` 中启动单独的留声匣实例，并设置以下环境变量。该实例只允许访问指定角色的记录，省略 `character` 时自动使用锁定 ID，指定其他角色或修改全局服务配置都会被拒绝。
 
 ```yaml
 env:
   VOICE_MAILBOX_ALLOWED_CHARACTER: "your-character-id"
 ```
+
+锁定实例默认复用全局插件的本地语音库、音色和密钥，保留面板和内联播放器，自动隐藏重复的侧边栏入口。锁定只约束该实例。启用 `inheritMcp: true` 时，请在角色指令中明确只调用独立实例，禁止调用继承的全局服务。
 
 ---
 

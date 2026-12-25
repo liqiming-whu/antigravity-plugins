@@ -114,6 +114,17 @@ test('R11 transcript cursor hashes the real target behind a directory link', () 
   }
 });
 
+test('Cold-start advice is conditional for missing, empty and populated caches', () => {
+  for (const bootCache of [null, { total_count: 0 }, { total_count: 3 }]) {
+    const msg = formatHookMessage({ reason: 'session_start', serverName: 'memory-test', bootCache });
+    assert.match(msg, /仅在首轮本地 MCP 尚未热连/);
+    assert.match(msg, /第 2 轮起正常调用/);
+    assert.match(msg, /发现失败时如实说明/);
+    assert.doesNotMatch(msg, /本轮请勿调用|已完全就绪/);
+    if (bootCache?.total_count === 0) assert.match(msg, /ok: true.*action.*duplicate_suspected/);
+  }
+});
+
 test('SessionStart injects once, first PreInvocation consumed, normal turns return {}', () => {
   const home = makeTmpHome();
   try {
@@ -167,7 +178,10 @@ test('SessionStart injects once, first PreInvocation consumed, normal turns retu
     );
     assert.equal(r3.reason, 'turn2_boot_ready');
     assert.equal(r3.response.injectSteps.length, 1);
-    assert.match(r3.response.injectSteps[0].systemMessage.systemMessage, /第 2 轮已就绪/);
+    const turn2 = r3.response.injectSteps[0].systemMessage.systemMessage;
+    assert.match(turn2, /若 .*第 2 轮已就绪/);
+    assert.match(turn2, /未就绪或发现失败时如实说明/);
+    assert.doesNotMatch(turn2, /现已就绪|已完全就绪/);
 
     // 5. Subsequent normal turns -> throttled {} (100% cache-friendly)
     const r4 = processHookPayload(

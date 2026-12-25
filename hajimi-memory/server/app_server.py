@@ -1,7 +1,7 @@
 """Threaded SEP-1865 MCP App + Sovereign Hajimi Memory JSON-RPC stdio server.
 
 Architecture (per Ada design review):
-  - 6 eager core tools + 4 lazy sovereign admin tools + 1 app-only multiplexed UI dispatcher = 11 tools.
+  - 3 eager read tools + 7 lazy panel, write and admin tools + 1 app-only multiplexed UI dispatcher = 11 tools.
   - Strictly flat JSON Schema (zero `anyOf`, zero empty enums) + strict per-action validation.
   - Bounded stdin byte reader (`MAX_STDIO_LINE_BYTES`) so oversized frames never OOM the server.
   - Non-blocking `ThreadPoolExecutor` dispatch with serialized `stdout_lock` so fast reads and panel
@@ -45,8 +45,7 @@ VERIFICATION_FILTER_ENUM = ["all", *VERIFICATION_ENUM]
 VERIFICATION_REVISE_ENUM = ["unchanged", *VERIFICATION_ENUM]
 
 META_EAGER: dict[str, Any] = {"antigravity/alwaysLoad": True}
-META_PANEL_EAGER: dict[str, Any] = {
-    "antigravity/alwaysLoad": True,
+META_PANEL: dict[str, Any] = {
     "ui": {"resourceUri": PANEL_APP_URI},
     "ui/resourceUri": PANEL_APP_URI,
     "com.google.antigravity/ui": {
@@ -134,7 +133,7 @@ APP_RPC_ACTIONS: tuple[str, ...] = (
 APP_RPC_ACTION_SET = frozenset(APP_RPC_ACTIONS)
 
 PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
-    # ── 6 Eager Core Tools ────────────────────────────────────────────────
+    # ── Lazy Panel Tool (UI entrypoints remain visible in sidebar/aux_pane) ──
     {
         "name": "hajimi_open_panel",
         "title": "哈基米记忆屋",
@@ -154,8 +153,9 @@ PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
                 "memory_id": _int_prop("可选直接打开详情抽屉的记忆数字 ID（>0）。", minimum=0),
             }
         ),
-        "_meta": META_PANEL_EAGER,
+        "_meta": META_PANEL,
     },
+    # ── 3 Eager Read Tools ────────────────────────────────────────────────
     {
         "name": "hajimi_memory_boot",
         "title": "加载哈基米记忆启动摘要",
@@ -211,6 +211,7 @@ PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
         ),
         "_meta": META_EAGER,
     },
+    # ── Lazy Write & Sovereign Admin Tools (7 Lazy total with open_panel) ──
     {
         "name": "hajimi_memory_remember",
         "title": "保存新的哈基米长期记忆",
@@ -247,7 +248,6 @@ PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
             },
             ["name", "content", "when_to_read"],
         ),
-        "_meta": META_EAGER,
     },
     {
         "name": "hajimi_memory_revise",
@@ -291,9 +291,7 @@ PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
             },
             ["id_or_name"],
         ),
-        "_meta": META_EAGER,
     },
-    # ── 4 Lazy Sovereign Admin Tools ──────────────────────────────────────
     {
         "name": "hajimi_memory_purge",
         "title": "永久硬删哈基米记忆（两阶段确认）",
@@ -432,17 +430,21 @@ PUBLIC_TOOLS_WITH_UI: list[dict[str, Any]] = [
     },
 ]
 
-PUBLIC_TOOLS_NO_UI: list[dict[str, Any]] = [
-    {
-        k: (
-            {mk: mv for mk, mv in v.items() if mk not in ("ui", "ui/resourceUri", "com.google.antigravity/ui")}
-            if k == "_meta" and isinstance(v, dict)
-            else v
-        )
-        for k, v in t.items()
-    }
-    for t in PUBLIC_TOOLS_WITH_UI
-]
+def _strip_ui_meta(tool: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in tool.items():
+        if k == "_meta" and isinstance(v, dict):
+            rest = {mk: mv for mk, mv in v.items() if mk not in ("ui", "ui/resourceUri", "com.google.antigravity/ui")}
+            if rest:
+                out["_meta"] = rest
+        else:
+            out[k] = v
+    if out["name"] == "hajimi_open_panel":
+        out["description"] = "查询数据库状态、最近上报的面板视图及指定记忆。当前客户端不支持 UI，无法打开面板。"
+    return out
+
+
+PUBLIC_TOOLS_NO_UI: list[dict[str, Any]] = [_strip_ui_meta(t) for t in PUBLIC_TOOLS_WITH_UI]
 
 APP_ONLY_TOOLS: list[dict[str, Any]] = [
     {
@@ -898,6 +900,8 @@ class HajimiAppServer:
                     memory_id=_strict_int(args["memory_id"], "memory_id", minimum=0) if "memory_id" in args else 0,
                 )
                 res["session_scope"] = session_scope
+                if not self._client_supports_ui:
+                    res.update(opened=False, ui_available=False, message="当前客户端不支持 UI，未打开面板，仅返回查询结果。")
                 return _ok_tool_result(res, include_structured=True)
 
             if name == "hajimi_memory_boot":

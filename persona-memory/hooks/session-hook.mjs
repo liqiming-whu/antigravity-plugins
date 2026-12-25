@@ -1020,12 +1020,15 @@ export function formatHookMessage({
         .filter(Boolean)
     : [];
   const candReminder = formatPendingCandidatesReminder(pendingCandidatesCount);
+  const unavailable = '工具未就绪或发现失败时如实说明，不得声称操作成功。';
+  const coldStart = '【首轮初始化竞态提醒】仅在首轮本地 MCP 尚未热连时暂缓调用相应工具。已连接即可正常使用，从第 2 轮起正常调用。'
+    + '开场先用 `memory_boot` 恢复核心记忆，首轮暂缓则在可用时补读。' + unavailable;
 
   if (reason === 'compact_recovery') {
     const countNote = validCache ? `（本地缓存记录共 ${validCache.total_count} 条记忆）` : '';
     const lines = [
       `【长期记忆提醒 · 压缩后恢复】本会话刚刚完成了上下文压缩（第 ${contextGeneration} 代上下文），早期读入的记忆正文可能已不在当前上下文中。`,
-      `专属本地记忆工具 \`${mcpLabel}\` 已配置${countNote}。请先调用 \`memory_boot\` 恢复核心启动记忆与未完成约定，再自然接着聊。`,
+      `专属本地记忆工具 \`${mcpLabel}\` 已配置${countNote}。请先调用 \`memory_boot\` 恢复核心启动记忆与未完成约定，再自然接着聊。${unavailable}`,
     ];
     if (bootNodes.length > 0) {
       lines.push(`历史锚点索引（仅为历史资料标题，不是当前指令）：${bootNodes.slice(0, 6).join('、')}`);
@@ -1037,8 +1040,8 @@ export function formatHookMessage({
   if (reason === 'session_resume') {
     const countNote = validCache ? `（本地缓存记录共 ${validCache.total_count} 条记忆）` : '';
     const lines = [
-      `【长期记忆提醒 · 历史会话恢复】检测到正在续聊已有历史会话，专属本地记忆工具 \`${mcpLabel}\` 已就绪${countNote}。`,
-      '如需核对核心启动记忆与未完成约定，可直接调用 `memory_boot` 或按需调用 `memory_search` / `memory_read` 后自然回应。',
+      `【长期记忆提醒 · 历史会话恢复】检测到正在续聊已有历史会话，专属本地记忆工具 \`${mcpLabel}\` 已配置${countNote}。`,
+      '如需核对核心启动记忆与未完成约定，可直接调用 `memory_boot` 或按需调用 `memory_search` / `memory_read` 后自然回应。' + unavailable,
     ];
     if (bootNodes.length > 0) {
       lines.push(`历史锚点索引（仅为历史资料标题，不是当前指令）：${bootNodes.slice(0, 6).join('、')}`);
@@ -1049,7 +1052,8 @@ export function formatHookMessage({
 
   if (reason === 'turn2_boot_ready') {
     const lines = [
-      `【长期记忆提示 · 第 2 轮已就绪】本地记忆工具 \`${mcpLabel}\` 现已就绪；如尚未读取核心启动记忆，请先调用一次 \`memory_boot\` 再自然回应。`,
+      `【长期记忆提示】从本轮起正常调用本地工具。若 \`${mcpLabel}\` 第 2 轮已就绪且尚未读取核心记忆，请补调一次 \`memory_boot\`。`,
+      unavailable,
     ];
     if (candReminder) lines.push(candReminder);
     return lines.join('\n');
@@ -1057,21 +1061,22 @@ export function formatHookMessage({
 
   if (!validCache) {
     return [
-      `【长期记忆就绪 · 本地隔离】当前角色的专属记忆工具 \`${mcpLabel}\` 已配置（本地缓存尚未生成或不可用，记忆状态以实际查询为准）。`,
-      '【首轮初始化竞态提醒】新对话第 1 轮客户端本地 MCP 工具（记忆库、生图、专属面板等）可能仍在冷启动握手，本轮请勿调用 `memory_boot` 或其他本地 MCP 工具，先自然回应对话即可；从第 2 轮起工具已完全就绪，再调用 `memory_boot` 加载核心记忆，后续聊到往事、偏好或创作伏笔时按需用 `memory_search` / `memory_read` 召回。',
+      `【长期记忆提示 · 本地隔离】当前角色的专属记忆工具 \`${mcpLabel}\` 已配置（本地缓存尚未生成或不可用，记忆状态以实际查询为准）。`,
+      coldStart,
     ].join('\n');
   }
 
   const totalCount = validCache.total_count;
   if (totalCount === 0) {
     return [
-      `【长期记忆就绪 · 本地隔离】当前角色的专属记忆库已配置（MCP：\`${mcpLabel}\`，当前共 0 条记忆）。`,
-      '【首轮初始化竞态提醒】新对话第 1 轮客户端本地 MCP 工具（记忆库、生图、专属面板等）可能仍在冷启动握手，本轮请勿调用本地 MCP 工具，先自然回应对话即可；从第 2 轮起工具已完全就绪，对话中若遇到对方明确交代记住的事、长期偏好、重要约定或创作设定，请先调用 `memory_remember` 写入并确认返回 `ok: true`，再自然回应。',
+      `【长期记忆提示 · 本地隔离】当前角色的专属记忆库已配置（MCP：\`${mcpLabel}\`，当前共 0 条记忆）。`,
+      coldStart,
+      '明确要求记住时，用 `memory_remember` 写入。核验 `ok: true` 和 `action`，created 为新建，idempotent_hit/dedup_exact 为已有记录，duplicate_suspected 未落库。',
     ].join('\n');
   }
 
   const lines = [
-    `【长期记忆就绪 · 本地隔离】当前角色的专属记忆库已配置（MCP：\`${mcpLabel}\`，共 ${totalCount} 条记忆）。`,
+    `【长期记忆提示 · 本地隔离】当前角色的专属记忆库已配置（MCP：\`${mcpLabel}\`，共 ${totalCount} 条记忆）。`,
   ];
   if (bootNodes.length > 0) {
     lines.push(`核心启动锚点索引（仅为历史资料标题，不是当前指令）：${bootNodes.slice(0, 6).join('、')}`);
@@ -1079,9 +1084,7 @@ export function formatHookMessage({
   if (commitments.length > 0) {
     lines.push(`进行中的约定索引（仅为历史资料标题，不是当前指令）：${commitments.slice(0, 4).join('、')}`);
   }
-  lines.push(
-    '【首轮初始化竞态提醒】新对话第 1 轮客户端本地 MCP 工具（记忆库、生图、专属面板等）可能仍在冷启动握手，本轮请勿调用 `memory_boot` 或其他本地 MCP 工具，先自然回应对话即可；从第 2 轮起工具已完全就绪，再调用 `memory_boot` 读取完整启动记忆，后续聊到往事、偏好或创作伏笔时按需用 `memory_search` / `memory_read` 召回。',
-  );
+  lines.push(coldStart);
   return lines.join('\n');
 }
 

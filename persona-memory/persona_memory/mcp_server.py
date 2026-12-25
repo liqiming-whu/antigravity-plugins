@@ -250,7 +250,7 @@ def build_mcp_server(bridge: PersonaMemoryBridge, server_name: str | None = None
         name=server_name or f"memory-{profile.profile_id}",
         instructions=(
             f"Private local long-term memory server locked to profile '{profile.profile_id}'. "
-            "Always inspect tool results and confirm `ok: true` before claiming a memory was saved."
+            "Require `ok: true` and check `action`: created/revised mean written, idempotent_hit/dedup_exact mean already present. Never report duplicate_suspected or ok alone as saved."
         ),
     )
 
@@ -258,7 +258,8 @@ def build_mcp_server(bridge: PersonaMemoryBridge, server_name: str | None = None
         name="memory_boot",
         description=(
             "加载当前角色的长期记忆启动摘要（boot 核心记忆、进行中的约定、最近更新的记忆标题与简明使用守则）。"
-            "每次新对话开场或上下文 /compact 压缩后优先调用一次。"
+            "开场或 /compact 恢复时优先调用一次。仅首轮本地 MCP 尚未热连时暂缓，第 2 轮起正常调用。"
+            "工具未就绪或发现失败时如实说明，不得声称已读取。"
         ),
         structured_output=False,
     )
@@ -356,7 +357,8 @@ def build_mcp_server(bridge: PersonaMemoryBridge, server_name: str | None = None
         name="memory_remember",
         description=(
             "保存一条新的长期记忆（自动执行三级防重复检查与本机离线向量化）。"
-            "请明确区分 kind 与 world，并用自然第一人称简明书写；仅当返回 ok=true 且 action 为 created/idempotent_hit/dedup_exact 时才算写入成功。"
+            "区分 kind 与 world，用自然第一人称简明书写。核验 ok=true 和 action，created 表示新建，"
+            "idempotent_hit/dedup_exact 表示已有记录，duplicate_suspected 未落库。"
         ),
         structured_output=False,
     )
@@ -433,6 +435,7 @@ def build_mcp_server(bridge: PersonaMemoryBridge, server_name: str | None = None
         description=(
             "修订、追加、重新命名、调整 boot/归档状态或更新触发书腰（when_to_read）。"
             "支持传入 expected_revision（>0）防止并发覆盖，并自动保留修改前快照供审核回滚。"
+            "核验 ok=true 和 action，revised 表示已修订，idempotent_hit 表示命中已有操作。"
         ),
         structured_output=False,
     )

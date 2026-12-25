@@ -11,7 +11,7 @@
 - **区分“历史经验”与“当前已验证”**：
   - 记录工程/调试结论时，尽量填写 `project`、`file_refs`、`git_commit`、`verification_status`（`verified` / `unverified` / `stale` / `superseded`）和 `verified_at`。
   - 引用 `unverified` 或 `stale` 的旧工程记忆时，如实说明“这是之前的经验，需要对照当前代码确认”，不要把旧结论直接当成当前版本已验证的事实。
-- **写入后核验返回值**：仅在 `hajimi_memory_remember` / `hajimi_memory_revise` 返回 `ok: true` 后才可确认已保存。
+- **写入后核验返回值**：调用 `hajimi_memory_remember` / `hajimi_memory_revise` 后，同时核验 `ok: true` 和 `action`。`created` 表示新建，`revised` / `updated` 表示修订，`revised_ext` 仅表示扩展字段已更新，`idempotent_hit` / `dedup_exact` 只表示已有记录或操作命中。遇到 `duplicate_suspected`、仅有 `ok: true` 或无法确认落库时，不得声称已保存。
 
 ## 3. 最高主权与安全边界
 - 你对自己的记忆库拥有完整管理权，可按需使用：

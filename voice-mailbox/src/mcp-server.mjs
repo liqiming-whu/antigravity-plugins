@@ -5,13 +5,13 @@ import { baseDir, isObject, safeMessage } from './common.mjs';
 import { openMailbox } from './library.mjs';
 import { openInBrowser } from './server.mjs';
 import {
-  ALL_SPECS_WITH_UI,
   APP_MIME_TYPE,
   callTool,
   createUploadManager,
+  getLockedCharacter,
+  mailboxToolSpecs,
   PANEL_APP_URI,
   PLAYER_APP_URI,
-  PUBLIC_SPECS_NO_UI,
 } from './tools.mjs';
 
 const SERVER_NAME = 'voice-mailbox';
@@ -67,14 +67,16 @@ function formatToolSummary(name, args, result, isUiClient) {
 }
 
 export function createVoiceMailboxServer(options = {}) {
-  const env = options.env ?? process.env;
+  const env = options.env ?? options.deps?.env ?? process.env;
+  const lockedCharacter = getLockedCharacter(env);
   const uploader = createUploadManager();
   const activeControllers = new Map();
   const deps = {
-    env,
     uploader,
     openBrowser: options.openBrowser ?? openInBrowser,
     ...(options.deps || {}),
+    // Bind discovery and dispatch to the same lock for this server's lifetime.
+    env: { VOICE_MAILBOX_ALLOWED_CHARACTER: lockedCharacter },
   };
 
   let box = options.box ?? null;
@@ -137,7 +139,7 @@ export function createVoiceMailboxServer(options = {}) {
 
         case 'tools/list':
           return ok({
-            tools: clientSupportsUi ? ALL_SPECS_WITH_UI : PUBLIC_SPECS_NO_UI,
+            tools: mailboxToolSpecs(clientSupportsUi, lockedCharacter),
           });
 
         case 'resources/list':

@@ -112,7 +112,7 @@ async function main([cmd = 'help', ...args]) {
       if (cmd === 'import') {
         const [file] = positionals;
         check(file && positionals.length === 1, '请指定一个本机音频文件');
-        const targetChar = assertAllowedCharacter(locked, values.character || 'default');
+        const targetChar = assertAllowedCharacter(locked, values.character) || 'default';
         const charRow = getCharacter(box.db, targetChar, { strictId: Boolean(locked) });
         check(charRow, `未找到角色「${targetChar}」，请先在留声匣中创建该角色`);
         const st = statSync(file);

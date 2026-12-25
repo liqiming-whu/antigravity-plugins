@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { check, limitBytes, Notice, safeMessage } from './common.mjs';
 import { openSafeAudioStream } from './library.mjs';
 import {
-  assertNoteAuthorized,
   callAppRpc,
   createUploadManager,
   getLockedCharacter,
@@ -104,8 +103,7 @@ export async function startServer(box, { idleMs = 30 * 60 * 1000, deps = {} } = 
         if (route === '/api/ping') return json(res, { ok: true });
         if (route.startsWith('/api/audio/')) {
           const noteId = route.slice('/api/audio/'.length);
-          assertNoteAuthorized(box, noteId, locked);
-          const { size, contentType, stream } = openSafeAudioStream(box, noteId);
+          const { size, contentType, stream } = openSafeAudioStream(box, noteId, locked);
           handedOffToStream = true;
           let released = false;
           const releaseActive = () => {

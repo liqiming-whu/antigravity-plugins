@@ -377,6 +377,21 @@ test('P1-01 & P1-03 unified character lock enforced across MCP, App RPC, HTTP, a
   const parsedChars = JSON.parse(cliChars.stdout);
   assert.deepEqual(parsedChars.map((c) => c.id), ['alice']);
 
+  const fixture = join(box.dir, 'fixture.wav');
+  writeFileSync(fixture, wavBytes);
+  const cliImport = (...args) => spawnSync(process.execPath, [join(pluginRoot, 'src/cli.mjs'), 'import', fixture, ...args], {
+    encoding: 'utf8',
+    windowsHide: true,
+    env: { ...process.env, VOICE_MAILBOX_HOME: box.dir, ...lockedEnv },
+    timeout: 10000,
+  });
+  const imported = cliImport();
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.equal(JSON.parse(imported.stdout).character, 'alice');
+  const deniedImport = cliImport('--character', 'bob');
+  assert.notEqual(deniedImport.status, 0);
+  assert.match(deniedImport.stderr, /锁定/);
+
   // P3-06: unknown command does not initialize a new DB
   const emptyDir = mkdtempSync(join(tmpdir(), 'vm-cli-empty-'));
   t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
@@ -388,6 +403,24 @@ test('P1-01 & P1-03 unified character lock enforced across MCP, App RPC, HTTP, a
   });
   assert.notEqual(badCli.status, 0);
   assert.ok(!existsSync(join(emptyDir, 'never-created')));
+});
+
+test('Locked translation cannot update a note reassigned by the global mailbox', async (t) => {
+  const box = makeBox(t);
+  const { id } = importAudio(box, wavBytes, { character: 'alice', transcript: 'test' });
+  setProvider(box, 'translator', { endpoint: 'https://vendor.example/v1/chat', model: 'mock' });
+  const deps = {
+    env: { VOICE_MAILBOX_ALLOWED_CHARACTER: 'alice' },
+    credential: fakeCred,
+    http: async () => {
+      editNote(box, { id, character: 'bob' });
+      return jsonBuf({ choices: [{ message: { content: '译文' } }] });
+    },
+  };
+  await assert.rejects(callAppRpc(box, 'translate_note', { id }, deps), /翻译期间角色/);
+  assert.equal(note(box, id).character, 'bob');
+  assert.equal(note(box, id).translation, '');
+  await assert.rejects(callAppRpc(box, 'translate_note', { id }, deps), /仅允许访问/);
 });
 
 test('P1-04 & R2 P1-01/P1-02 credential binding (first setup + same-origin path) and custom template secret rejection', (t) => {
@@ -749,6 +782,93 @@ test('P3-10 Windows DPAPI key encryption, redaction across SQLite + WAL/SHM, and
   assert.equal(box.db.prepare('SELECT secret FROM providers WHERE id=?').get('custom').secret, null);
 });
 
+function assertMailboxTools(tools, { ui, locked = false }) {
+  const names = ['voice_open_mailbox', 'voice_status', 'voice_speak', 'voice_find', 'voice_tags', 'voice_edit'];
+  const metadata = {};
+  if (ui) {
+    names.push('voice_app_rpc');
+    metadata.voice_open_mailbox = { ui: { resourceUri: PANEL_APP_URI }, 'ui/resourceUri': PANEL_APP_URI };
+    if (!locked) {
+      metadata.voice_open_mailbox['com.google.antigravity/ui'] = {
+        entrypoints: [
+          { type: 'aux_pane', title: '留声匣', hideFloatingComposer: true },
+          { type: 'global', title: '留声匣' },
+        ],
+      };
+    }
+    metadata.voice_speak = { ui: { resourceUri: PLAYER_APP_URI }, 'ui/resourceUri': PLAYER_APP_URI };
+    metadata.voice_app_rpc = { ui: { visibility: ['app'] } };
+  }
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), names.sort());
+  assert.deepEqual(
+    Object.fromEntries(tools.filter((t) => Object.hasOwn(t, '_meta')).map((t) => [t.name, t._meta])),
+    metadata,
+  );
+}
+
+for (const ui of [true, false]) {
+  test('Single-character mailbox enforces ownership over MCP, UI=' + ui, async (t) => {
+    const box = makeBox(t);
+    setProvider(box, 'elevenlabs', { model: 'eleven_v4' }, { select: true });
+    saveCharacter(box.db, { id: 'alice', name: 'Alice', voice: 'v_alice' });
+    saveCharacter(box.db, { id: 'bob', name: 'Bob', voice: 'v_bob' });
+    const own = importAudio(box, wavBytes, { character: 'alice', title: 'A' });
+    const other = importAudio(box, wavBytes, { character: 'bob', title: 'B' });
+    let requests = 0;
+    const server = createVoiceMailboxServer({
+      box,
+      env: { VOICE_MAILBOX_ALLOWED_CHARACTER: 'alice' },
+      deps: { credential: fakeCred, http: async () => { requests++; return wavBytes; } },
+    });
+    t.after(() => server.close());
+    let id = 0;
+    const rpc = async (method, params) =>
+      (await server.handleMessage({ jsonrpc: '2.0', id: ++id, method, params })).result;
+    const call = (name, args = {}) => rpc('tools/call', { name, arguments: args });
+    const deny = async (name, args, pattern) => {
+      const result = await call(name, args);
+      assert.equal(result.isError, true, name);
+      assert.match(result.content[0].text, pattern);
+      assert.equal(result.structuredContent, undefined);
+    };
+    const extensions = ui ? { 'io.modelcontextprotocol/ui': { mimeTypes: [APP_MIME_TYPE] } } : {};
+    await rpc('initialize', { capabilities: { extensions } });
+    assertMailboxTools((await rpc('tools/list')).tools, { ui, locked: true });
+    assert.deepEqual((await rpc('resources/list')).resources.map((r) => r.uri), ui ? [PANEL_APP_URI, PLAYER_APP_URI] : []);
+    const panel = (await call('voice_open_mailbox')).structuredContent;
+    assert.equal(panel.character, 'alice');
+    assert.equal(panel.totalNotes, 1);
+    assert.equal(panel.opened, ui);
+    const status = (await call('voice_status')).structuredContent;
+    assert.deepEqual(status.characters.map((item) => item.id), ['alice']);
+    assert.equal(status.notes, 1);
+    const found = (await call('voice_find')).structuredContent;
+    assert.equal(found.total, 1);
+    assert.deepEqual(found.items.map((item) => item.id), [own.id]);
+    for (const name of ['voice_open_mailbox', 'voice_status', 'voice_find']) {
+      await deny(name, { character: 'bob' }, /锁定/);
+    }
+    await deny('voice_speak', { character: 'bob', text: 'test' }, /锁定/);
+    await deny('voice_edit', { id: other.id, title: 'changed' }, /仅允许访问/);
+    await deny('voice_edit', { id: own.id, character: 'bob' }, /锁定/);
+    assert.equal(note(box, other.id).title, 'B');
+    assert.equal((await call('voice_edit', { id: own.id, title: 'new' })).structuredContent.character, 'alice');
+    if (ui) {
+      await deny('voice_app_rpc', { action: 'get_note', payload: { id: other.id } }, /仅允许访问/);
+      await deny('voice_app_rpc', { action: 'save_provider', payload: { id: 'elevenlabs', values: {} } }, /禁止/);
+    } else {
+      await deny('voice_app_rpc', { action: 'get_state' }, /仅限/);
+    }
+    await deny('voice_speak', { text: 'test', emotion: 'happy' }, /不支持的参数/);
+    await deny('voice_speak', { text: 'test', voice_setting: {} }, /不支持的参数/);
+    assert.equal(requests, 0);
+    const spoken = (await call('voice_speak', { text: 'test' })).structuredContent;
+    assert.equal(spoken.character, 'alice');
+    assert.equal(note(box, spoken.id).voice, 'v_alice');
+    assert.equal(requests, 1);
+  });
+}
+
 test('SEP-1865 MCP server: UI vs non-UI honesty, no double serialization, error safety, oversize stdio', async (t) => {
   const box = makeBox(t);
   setProvider(box, 'elevenlabs', { model: 'eleven_v4' }, { select: true });
@@ -774,8 +894,7 @@ test('SEP-1865 MCP server: UI vs non-UI honesty, no double serialization, error 
   assert.ok(initUi.result.capabilities.resources);
 
   const toolsUi = await uiSrv.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(toolsUi.result.tools.length, 7);
-  assert.deepEqual(toolsUi.result.tools.find((x) => x.name === 'voice_app_rpc')._meta.ui.visibility, ['app']);
+  assertMailboxTools(toolsUi.result.tools, { ui: true });
 
   const resList = await uiSrv.handleMessage({ jsonrpc: '2.0', id: 3, method: 'resources/list' });
   assert.equal(resList.result.resources.length, 2);
@@ -834,6 +953,8 @@ test('SEP-1865 MCP server: UI vs non-UI honesty, no double serialization, error 
   });
   t.after(() => cliSrv.close());
   await cliSrv.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+  const cliTools = await cliSrv.handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
+  assertMailboxTools(cliTools.result.tools, { ui: false });
   const openRes = await cliSrv.handleMessage({
     jsonrpc: '2.0',
     id: 2,
@@ -958,7 +1079,10 @@ test('directions() provides grouped ElevenLabs & MiniMax tags and empty lists fo
   assert.ok(mm28.samples.includes('(sighs)'));
   assert.ok(mm28.samples.includes('(lip-smacking)'));
   assert.equal(mm28.example, '过来。(sighs) 我在。');
-  assert.match(mm28.note, /voice_setting\.emotion/);
+  for (const { note } of [mm28, directions('minimax', 'speech-2.6-hd')]) {
+    assert.match(note, /底层 API.*voice_speak 未开放.*禁止传入 emotion 或 voice_setting/);
+    assert.doesNotMatch(note, /voice_setting\.emotion/);
+  }
   assert.match(mm28.note, /2\.8 不支持 whisper/);
 
   for (const [id, model] of [

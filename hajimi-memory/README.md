@@ -12,7 +12,7 @@
   - 数据独立存放在 `${PLUGIN_DATA}`（`~/.gemini/antigravity/plugin_data/hajimi-memory`），严禁与 `~/.gemini/config/agent-data/` 下其他分角色记忆库重叠；
   - `agy` CLI 启动时自动将默认 `~/.gemini/antigravity-cli/plugin_data/hajimi-memory` 词法安全归一化至桌面端规范主库（不依赖符号链接 / NTFS Junction，完整保留重解析点防护、WAL 与跨进程锁）；
   - Hook 在落盘前先执行自定义 Agent 身份守卫，绝不污染独立 Custom Agent 会话。
-- **哈基米最高主权**：6 个常驻核心工具 + 4 个按需运维工具 + 1 个 `app`-only 面板调度器，支持直写、修订快照保护、两阶段确认永久硬删（不可回退库外 Tombstone，旧备份恢复自动重放防复活）、冲突扫描、概念星图、后台分批非阻塞 ONNX 重建索引、WAL 在线备份与安全恢复。
+- **哈基米最高主权**：3 个常驻读工具 + 7 个按需写/面板/运维工具 + 1 个 `app`-only 面板调度器，支持直写、修订快照保护、两阶段确认永久硬删（不可回退库外 Tombstone，旧备份恢复自动重放防复活）、冲突扫描、概念星图、后台分批非阻塞 ONNX 重建索引、WAL 在线备份与安全恢复。
 - **专属可见面板「哈基米记忆屋」**：
   - `hajimi_open_panel` 既可驱动面板跳转，也通过 `sync_view_state` 明确反馈面板实时状态与数据库状态；
   - 工程记忆溯源（`project` / `file_refs` / `git_commit` / `verification_status` / `verified_at`）+ 服务端路径校验的 `toggle-aux-pane` 一键打开工作区源码；
